@@ -58,6 +58,22 @@ function App() {
   }, [titlebarLabel]);
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
+      const synonymsOpen = synonymBusy || synonymError || synonymSuggestions.length > 0;
+      if (synonymsOpen && event.key === "Escape") {
+        event.preventDefault();
+        setSynonymBusy(false);
+        setSynonymSuggestions([]);
+        setSynonymError("");
+        return;
+      }
+      if (!event.metaKey && !event.ctrlKey && synonymSuggestions.length > 0 && /^[1-9]$/u.test(event.key)) {
+        const suggestion = synonymSuggestions[Number(event.key) - 1];
+        if (suggestion) {
+          event.preventDefault();
+          applySynonym(suggestion.replacement);
+          return;
+        }
+      }
       if (event.key === "Escape" && dictionaryResult) {
         event.preventDefault();
         setDictionaryResult("");
@@ -88,7 +104,7 @@ function App() {
     }
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [selectedWord, language, dictionaryPath, dictionaryResult, focus]);
+  }, [selectedWord, language, dictionaryPath, dictionaryResult, focus, synonymBusy, synonymError, synonymSuggestions]);
   useEffect(() => {
     function handleSelection() {
       const selection = window.getSelection()?.toString().trim() ?? "";
@@ -184,7 +200,7 @@ function App() {
   const showChrome = !focus;
 
   return <div className={`app-shell ${focus ? "is-focus" : ""}`}>
-    {(synonymBusy || synonymError || synonymSuggestions.length > 0) && <div className="synonym-popover"><div className="synonym-heading"><strong>Literary alternatives</strong><button onClick={() => { setSynonymSuggestions([]); setSynonymError(""); }} aria-label="Close synonyms">×</button></div>{synonymBusy && <p className="synonym-status">Finding alternatives for “{selectedWord}”…</p>}{synonymError && <p className="synonym-error">{synonymError}</p>}{synonymSuggestions.map((suggestion) => <button className="synonym-option" key={suggestion.replacement} onClick={() => applySynonym(suggestion.replacement)}><strong>{suggestion.replacement}</strong><span>{suggestion.explanation}</span>{suggestion.register && <small>{suggestion.register}</small>}</button>)}</div>}
+    {(synonymBusy || synonymError || synonymSuggestions.length > 0) && <div className="synonym-popover"><div className="synonym-heading"><strong>Literary alternatives</strong><span className="synonym-shortcut-hint">1–{synonymSuggestions.length || 5} to choose · Esc to close</span><button onClick={() => { setSynonymBusy(false); setSynonymSuggestions([]); setSynonymError(""); }} aria-label="Close synonyms">×</button></div>{synonymBusy && <p className="synonym-status">Finding alternatives for “{selectedWord}”…</p>}{synonymError && <p className="synonym-error">{synonymError}</p>}{synonymSuggestions.map((suggestion, index) => <button className="synonym-option" key={suggestion.replacement} onClick={() => applySynonym(suggestion.replacement)}><strong><span className="synonym-index">{index + 1}</span>{suggestion.replacement}</strong><span>{suggestion.explanation}</span>{suggestion.register && <small>{suggestion.register}</small>}</button>)}</div>}
     {showChrome && <header className="titlebar"><div className="traffic-lights"><i /><i /><i /></div><div className="app-title">lakhavu <span>·</span> {titlebarLabel}</div><div className="titlebar-actions"><button className="icon-button" aria-label="Toggle theme" onClick={() => setTheme(theme === "light" ? "dark" : "light")}><Icon>{theme === "light" ? "☼" : "☾"}</Icon></button><button className="icon-button" aria-label="Focus mode" onClick={() => setFocus(true)}><Icon>⌗</Icon></button></div></header>}
     <div className="workspace">
       {showChrome && sidebarOpen && <aside className="sidebar"><div className="sidebar-top"><button className="workspace-label workspace-button" onClick={openWorkspace}><span className="workspace-dot" /> {workspacePath ? workspacePath.split("/").pop() : "Open workspace"}</button><button className="icon-button subtle" aria-label="More workspace options">•••</button></div><div className="sidebar-section-heading"><span>NOTES</span><button className="icon-button subtle" aria-label="Open workspace" onClick={openWorkspace}>＋</button></div><nav className="file-tree" aria-label="Workspace files">{files.length === 0 ? <button className="empty-files" onClick={openWorkspace}>Choose a folder to begin</button> : files.map((file) => <button key={file.path} className={`file-item ${activeFile?.path === file.path ? "active" : ""}`} onClick={() => openFile(file)}><Icon>—</Icon><span>{file.relativePath.replace(/\.md$/i, "")}</span><small>.md</small></button>)}</nav>{fileError && <p className="file-error">{fileError}</p>}<div className="sidebar-bottom"><button className={`nav-item ${view === "stats" ? "active" : ""}`} onClick={() => setView("stats")}><Icon>◔</Icon><span>Writing</span></button><button className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => setView("settings")}><Icon>⚙</Icon><span>Preferences</span></button></div></aside>}
