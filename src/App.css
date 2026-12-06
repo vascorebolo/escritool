@@ -16,3 +16,5 @@
 .editor-wrap{position:relative}.dictionary-button::after{content:'⌘D';margin-left:5px;font:9px 'DM Mono',monospace;color:var(--muted)}
 .dictionary-custom{background:transparent;color:var(--accent);font-size:10px;padding:0;text-decoration:underline;white-space:nowrap}
 .dictionary-definition{color:var(--muted);line-height:1.45;max-height:180px;overflow-y:auto}.dictionary-definition p{margin:0 0 6px}.dictionary-definition b,.dictionary-definition strong{color:var(--ink)}
+.priberam-link{background:transparent;color:var(--accent);font-size:10px;padding:0;white-space:nowrap}.priberam-link:hover{text-decoration:underline}
+.dictionary-popover{flex-wrap:wrap;padding-right:34px}.dictionary-popover .dictionary-definition{flex:1 1 220px;min-width:0}.dictionary-popover .dictionary-custom,.dictionary-popover .priberam-link{order:3;flex:0 0 100%;width:100%;font-size:9px;line-height:1.3;text-align:left;margin-top:3px}.dictionary-popover>button:last-child{position:absolute;top:10px;right:10px}
