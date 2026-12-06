@@ -1,7 +1,9 @@
 use chrono::Local;
+use flate2::read::GzDecoder;
 use rusqlite::{Connection, params};
 use serde::Serialize;
 use std::fs;
+use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use tauri::Manager;
 
@@ -106,6 +108,117 @@ fn pick_workspace() -> Option<String> {
 }
 
 #[tauri::command]
+fn pick_dictionary() -> Option<String> {
+    rfd::FileDialog::new()
+        .set_title("Choose a dictionary file")
+        .add_filter("Dictionary", &["json", "txt", "csv", "tsv", "dic"])
+        .pick_file()
+        .map(|path| path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn lookup_dictionary(path: String, word: String) -> Result<Option<String>, String> {
+    let target = word.trim().to_lowercase();
+    if target.is_empty() {
+        return Ok(None);
+    }
+    let contents = fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    if path.to_lowercase().ends_with(".json") {
+        let value: serde_json::Value =
+            serde_json::from_str(&contents).map_err(|error| error.to_string())?;
+        if let Some(definition) = value.get(&target).and_then(|value| value.as_str()) {
+            return Ok(Some(definition.to_string()));
+        }
+    }
+    for line in contents.lines() {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let separator = line
+            .find('\t')
+            .or_else(|| line.find(" — "))
+            .or_else(|| line.find(" - "))
+            .or_else(|| line.find(':'));
+        if let Some(index) = separator {
+            let candidate = line[..index].trim().to_lowercase();
+            if candidate == target {
+                return Ok(Some(
+                    line[index..]
+                        .trim_start_matches(['\t', ':', '-', '—', ' '])
+                        .trim()
+                        .to_string(),
+                ));
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[tauri::command]
+fn lookup_bundled_dictionary(
+    app: tauri::AppHandle,
+    language: String,
+    word: String,
+) -> Result<Option<String>, String> {
+    let folder = if language == "pt-PT" {
+        "dict-pt-pt"
+    } else {
+        "dict-en-en"
+    };
+    let stem = if language == "pt-PT" {
+        "reader.dict-pt"
+    } else {
+        "reader.dict-en"
+    };
+    let resource_root = app.path().resource_dir().unwrap_or_default().join("dicts");
+    let mut root = resource_root.join(folder);
+    if !root.join(format!("{stem}.ifo")).exists() {
+        root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../src/dicts")
+            .join(folder);
+    }
+    let idx = fs::read(root.join(format!("{stem}.idx"))).map_err(|error| error.to_string())?;
+    let target = word.trim().to_lowercase();
+    let mut cursor = 0;
+    let mut entry = None;
+    while cursor < idx.len() {
+        let Some(end) = idx[cursor..].iter().position(|byte| *byte == 0) else {
+            break;
+        };
+        let raw_word = &idx[cursor..cursor + end];
+        cursor += end + 1;
+        if cursor + 8 > idx.len() {
+            break;
+        }
+        let offset = u32::from_be_bytes(idx[cursor..cursor + 4].try_into().unwrap()) as usize;
+        let size = u32::from_be_bytes(idx[cursor + 4..cursor + 8].try_into().unwrap()) as usize;
+        cursor += 8;
+        if String::from_utf8_lossy(raw_word).to_lowercase() == target {
+            entry = Some((offset, size));
+            break;
+        }
+    }
+    let Some((offset, size)) = entry else {
+        return Ok(None);
+    };
+    let compressed =
+        fs::read(root.join(format!("{stem}.dict.dz"))).map_err(|error| error.to_string())?;
+    let mut dictionary = Vec::new();
+    GzDecoder::new(Cursor::new(compressed))
+        .read_to_end(&mut dictionary)
+        .map_err(|error| error.to_string())?;
+    if offset + size > dictionary.len() {
+        return Err("Dictionary entry is outside the data file.".into());
+    }
+    Ok(Some(
+        String::from_utf8_lossy(&dictionary[offset..offset + size])
+            .trim()
+            .to_string(),
+    ))
+}
+
+#[tauri::command]
 fn list_workspace(path: String) -> Result<Vec<WorkspaceFile>, String> {
     let root = PathBuf::from(&path);
     if !root.is_dir() {
@@ -166,6 +279,9 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             pick_workspace,
+            pick_dictionary,
+            lookup_dictionary,
+            lookup_bundled_dictionary,
             list_workspace,
             read_text_file,
             write_text_file,

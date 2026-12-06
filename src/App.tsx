@@ -6,6 +6,7 @@ import "./App.css";
 type View = "editor" | "stats" | "settings";
 type Theme = "light" | "dark";
 type EditorMode = "source" | "live" | "preview";
+type WritingLanguage = "en" | "pt-PT";
 
 const initialText = "";
 
@@ -30,6 +31,11 @@ function App() {
   const [activeFile, setActiveFile] = useState<WorkspaceFile | null>(null);
   const [fileError, setFileError] = useState("");
   const [todayWordsAdded, setTodayWordsAdded] = useState(0);
+  const [language, setLanguage] = useState<WritingLanguage>("en");
+  const [selectedWord, setSelectedWord] = useState("");
+  const [dictionaryPath, setDictionaryPath] = useState("");
+  const [dictionaryResult, setDictionaryResult] = useState("");
+  const [dictionaryBusy, setDictionaryBusy] = useState(false);
   const words = useMemo(() => text.trim() ? text.trim().split(/\s+/u).length : 0, [text]);
   const documentTitle = activeFile?.name.replace(/\.md$/i, "") || (workspacePath ? workspacePath.split("/").pop() : "Writing");
   const titlebarLabel = view === "editor" ? documentTitle : view === "stats" ? "Writing" : "Preferences";
@@ -42,13 +48,30 @@ function App() {
   }, [titlebarLabel]);
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
+      if (event.key === "Escape" && dictionaryResult) {
+        event.preventDefault();
+        setDictionaryResult("");
+        return;
+      }
       if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "p") {
         event.preventDefault();
         setEditorMode((mode) => mode === "source" ? "live" : "source");
       }
+      if (event.metaKey && !event.shiftKey && event.key.toLowerCase() === "d" && selectedWord) {
+        event.preventDefault();
+        void lookupSelectedWord();
+      }
     }
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
+  }, [selectedWord, language, dictionaryPath, dictionaryResult]);
+  useEffect(() => {
+    function handleSelection() {
+      const selection = window.getSelection()?.toString().trim() ?? "";
+      if (selection) setSelectedWord(selection.split(/\s+/u)[0] ?? "");
+    }
+    document.addEventListener("selectionchange", handleSelection);
+    return () => document.removeEventListener("selectionchange", handleSelection);
   }, []);
   async function openWorkspace() {
     setFileError("");
@@ -79,6 +102,23 @@ function App() {
     } catch (error) { setFileError(String(error)); }
   }
 
+  async function lookupSelectedWord() {
+    if (!selectedWord) return;
+    setDictionaryBusy(true);
+    try {
+      const lookupWord = selectedWord.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
+      let result = await invoke<string | null>("lookup_bundled_dictionary", { language, word: lookupWord });
+      if (!result && dictionaryPath) result = await invoke<string | null>("lookup_dictionary", { path: dictionaryPath, word: selectedWord });
+      setDictionaryResult(result || "No definition found in this dictionary.");
+    } catch (error) { setDictionaryResult(String(error)); }
+    finally { setDictionaryBusy(false); }
+  }
+
+  async function chooseCustomDictionary() {
+    const selected = await invoke<string | null>("pick_dictionary");
+    if (selected) setDictionaryPath(selected);
+  }
+
   function updateText(value: string) {
     const change = wordChange(text, value);
     setText(value); setSaved(false);
@@ -99,9 +139,9 @@ function App() {
     <div className="workspace">
       {showChrome && sidebarOpen && <aside className="sidebar"><div className="sidebar-top"><button className="workspace-label workspace-button" onClick={openWorkspace}><span className="workspace-dot" /> {workspacePath ? workspacePath.split("/").pop() : "Open workspace"}</button><button className="icon-button subtle" aria-label="More workspace options">•••</button></div><div className="sidebar-section-heading"><span>NOTES</span><button className="icon-button subtle" aria-label="Open workspace" onClick={openWorkspace}>＋</button></div><nav className="file-tree" aria-label="Workspace files">{files.length === 0 ? <button className="empty-files" onClick={openWorkspace}>Choose a folder to begin</button> : files.map((file) => <button key={file.path} className={`file-item ${activeFile?.path === file.path ? "active" : ""}`} onClick={() => openFile(file)}><Icon>—</Icon><span>{file.relativePath.replace(/\.md$/i, "")}</span><small>.md</small></button>)}</nav>{fileError && <p className="file-error">{fileError}</p>}<div className="sidebar-bottom"><button className={`nav-item ${view === "stats" ? "active" : ""}`} onClick={() => setView("stats")}><Icon>◔</Icon><span>Writing</span></button><button className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => setView("settings")}><Icon>⚙</Icon><span>Preferences</span></button></div></aside>}
       <main className="main-area">
-        {view === "editor" && <><div className="editor-toolbar"><button className="icon-button subtle" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label="Toggle sidebar">{sidebarOpen ? "‹" : "›"}</button><div className="breadcrumb"><span>{activeFile?.relativePath.split("/").slice(0, -1).join(" / ") || "Drafts"}</span><b>/</b><strong>{activeFile?.name.replace(/\.md$/i, "") || "No document selected"}</strong></div><div className="toolbar-spacer" /><div className="mode-switch"><button className={editorMode === "source" ? "selected" : ""} onClick={() => setEditorMode("source")}>Source</button><button className={editorMode === "live" ? "selected" : ""} onClick={() => setEditorMode("live")}>Live</button><button className={editorMode === "preview" ? "selected" : ""} onClick={() => setEditorMode("preview")}>Preview</button></div><span className="save-state"><span className={`save-dot ${saved ? "saved" : "saving"}`} />{saved ? "Saved" : "Saving…"}</span><button className="toolbar-button" onClick={() => setFocus(true)}>Focus <kbd>⌘ ⇧ F</kbd></button><button className="icon-button subtle" aria-label="More document options">•••</button></div><section className="editor-wrap"><div className="editor-meta"><span>{activeFile ? "MARKDOWN" : "WELCOME"}</span>&nbsp;<span>{activeFile ? "Last edited just now" : "Open a workspace to begin"}</span></div>{editorMode === "source" ? <textarea aria-label="Writing editor" className="writing-editor" spellCheck value={text} onChange={(event) => updateText(event.target.value)} style={{ fontSize }} /> : editorMode === "live" ? <LiveMarkdownEditor text={text} onChange={updateText} fontSize={fontSize} /> : <MarkdownPreview text={text} />}</section><footer className="statusbar"><span>{words} words</span><span>{text.length} characters</span><span className="status-spacer" /><button className="daily-count" onClick={() => setView("stats")}><span className="spark">✦</span> {todayWordsAdded} words added today <span className="goal">/ 500</span></button><span className="language">English <Icon>⌄</Icon></span></footer></>}
+        {view === "editor" && <><div className="editor-toolbar"><button className="icon-button subtle" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label="Toggle sidebar">{sidebarOpen ? "‹" : "›"}</button><div className="breadcrumb"><span>{activeFile?.relativePath.split("/").slice(0, -1).join(" / ") || "Drafts"}</span><b>/</b><strong>{activeFile?.name.replace(/\.md$/i, "") || "No document selected"}</strong></div><div className="toolbar-spacer" /><button className="dictionary-button" disabled={!selectedWord || dictionaryBusy} onClick={lookupSelectedWord}>⌕ {dictionaryBusy ? "Looking up…" : "Define"}</button><div className="mode-switch"><button className={editorMode === "source" ? "selected" : ""} onClick={() => setEditorMode("source")}>Source</button><button className={editorMode === "live" ? "selected" : ""} onClick={() => setEditorMode("live")}>Live</button><button className={editorMode === "preview" ? "selected" : ""} onClick={() => setEditorMode("preview")}>Preview</button></div><span className="save-state"><span className={`save-dot ${saved ? "saved" : "saving"}`} />{saved ? "Saved" : "Saving…"}</span><button className="toolbar-button" onClick={() => setFocus(true)}>Focus <kbd>⌘ ⇧ F</kbd></button><button className="icon-button subtle" aria-label="More document options">•••</button></div><section className="editor-wrap"><div className="editor-meta"><span>{activeFile ? "MARKDOWN" : "WELCOME"}</span>&nbsp;<span>{activeFile ? "Last edited just now" : "Open a workspace to begin"}</span></div>{dictionaryResult && <div className="dictionary-popover"><strong>{selectedWord}</strong><div className="dictionary-definition" dangerouslySetInnerHTML={{ __html: sanitizeDictionaryHtml(dictionaryResult) }} />{dictionaryResult.startsWith("No definition") && <button className="dictionary-custom" onClick={chooseCustomDictionary}>Choose another dictionary</button>}<button onClick={() => setDictionaryResult("")} aria-label="Close definition">×</button></div>}{editorMode === "source" ? <textarea aria-label="Writing editor" className="writing-editor" spellCheck value={text} onSelect={(event) => setSelectedWord(event.currentTarget.value.slice(event.currentTarget.selectionStart, event.currentTarget.selectionEnd).trim().split(/\s+/u)[0] || "")} onChange={(event) => updateText(event.target.value)} style={{ fontSize }} /> : editorMode === "live" ? <LiveMarkdownEditor text={text} onChange={updateText} fontSize={fontSize} /> : <MarkdownPreview text={text} />}</section><footer className="statusbar"><span>{words} words</span><span>{text.length} characters</span><span className="status-spacer" /><button className="daily-count" onClick={() => setView("stats")}><span className="spark">✦</span> {todayWordsAdded} words added today <span className="goal">/ 500</span></button><label className="language-select"><select value={language} onChange={(event) => setLanguage(event.target.value as WritingLanguage)} aria-label="Writing language"><option value="en">English</option><option value="pt-PT">Português (Portugal)</option></select></label></footer></>}
         {view === "stats" && <StatsLive onBack={() => setView("editor")} />}
-        {view === "settings" && <Settings theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} onBack={() => setView("editor")} />}
+        {view === "settings" && <Settings theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} language={language} setLanguage={setLanguage} onBack={() => setView("editor")} />}
       </main>
     </div>
     {focus && <button className="exit-focus" onClick={() => setFocus(false)}>Exit focus <kbd>Esc</kbd></button>}
@@ -116,6 +156,21 @@ function wordChange(previous: string, next: string) {
   while (previousEnd > start && nextEnd > start && previous[previousEnd - 1] === next[nextEnd - 1]) { previousEnd -= 1; nextEnd -= 1; }
   const wordPattern = /[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu;
   return { wordsAdded: (next.slice(start, nextEnd).match(wordPattern) ?? []).length, wordsRemoved: (previous.slice(start, previousEnd).match(wordPattern) ?? []).length };
+}
+
+function sanitizeDictionaryHtml(value: string) {
+  const document = new DOMParser().parseFromString(value, "text/html");
+  const allowed = new Set(["BR", "B", "STRONG", "I", "EM", "P", "UL", "OL", "LI", "SUB", "SUP"]);
+  const escape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const clean = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) return escape(node.textContent ?? "");
+    if (!(node instanceof HTMLElement)) return Array.from(node.childNodes).map(clean).join("");
+    const children = Array.from(node.childNodes).map(clean).join("");
+    if (!allowed.has(node.tagName)) return children;
+    if (node.tagName === "BR") return "<br>";
+    return `<${node.tagName.toLowerCase()}>${children}</${node.tagName.toLowerCase()}>`;
+  };
+  return Array.from(document.body.childNodes).map(clean).join("");
 }
 
 function StatsLive({ onBack }: { onBack: () => void }) {
@@ -190,8 +245,8 @@ function serializeLiveEditor(root: HTMLElement) {
 
 function PageHeader({ eyebrow, title, description, onBack }: { eyebrow: string; title: string; description: string; onBack: () => void }) { return <div className="page-header"><button className="back-button" onClick={onBack}>‹ <span>Back to writing</span></button><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{description}</p></div>; }
 
-function Settings({ theme, setTheme, fontSize, setFontSize, onBack }: { theme: Theme; setTheme: (theme: Theme) => void; fontSize: number; setFontSize: (size: number) => void; onBack: () => void }) {
-  return <section className="page-view settings-view"><PageHeader eyebrow="PREFERENCES" title="Make it yours" description="A quiet space, tuned to the way you think." onBack={onBack} /><div className="settings-section"><h2>Appearance</h2><SettingRow label="Theme" hint="Choose how lakhavu looks"><div className="segmented"><button className={theme === "light" ? "selected" : ""} onClick={() => setTheme("light")}>Light</button><button className={theme === "dark" ? "selected" : ""} onClick={() => setTheme("dark")}>Dark</button><button>System</button></div></SettingRow><SettingRow label="Editor font" hint="The typeface you write in"><select defaultValue="Literata"><option>Literata</option><option>Georgia</option><option>System serif</option></select></SettingRow><SettingRow label="Font size" hint={`${fontSize}px`}><div className="range-control"><input type="range" min="15" max="24" value={fontSize} onChange={(event) => setFontSize(Number(event.target.value))} /><span>{fontSize}px</span></div></SettingRow><SettingRow label="Writing width" hint="Comfortable measure for long-form writing"><select defaultValue="680 px"><option>600 px</option><option>680 px</option><option>760 px</option></select></SettingRow></div><div className="settings-section"><h2>Writing</h2><SettingRow label="Writing language" hint="Used for word counts and suggestions"><select defaultValue="English"><option>English</option><option>Português (Portugal)</option></select></SettingRow><SettingRow label="Daily word goal" hint="A gentle nudge, not a deadline"><div className="number-input"><input defaultValue="500" type="number" /><span>words</span></div></SettingRow></div><div className="settings-section"><h2>AI assistance <span className="coming-soon">COMING SOON</span></h2><SettingRow label="Literary synonyms" hint="Contextual alternatives for your selected words"><button className="toggle" aria-label="AI assistance disabled"><i /></button></SettingRow></div></section>;
+function Settings({ theme, setTheme, fontSize, setFontSize, language, setLanguage, onBack }: { theme: Theme; setTheme: (theme: Theme) => void; fontSize: number; setFontSize: (size: number) => void; language: WritingLanguage; setLanguage: (language: WritingLanguage) => void; onBack: () => void }) {
+  return <section className="page-view settings-view"><PageHeader eyebrow="PREFERENCES" title="Make it yours" description="A quiet space, tuned to the way you think." onBack={onBack} /><div className="settings-section"><h2>Appearance</h2><SettingRow label="Theme" hint="Choose how lakhavu looks"><div className="segmented"><button className={theme === "light" ? "selected" : ""} onClick={() => setTheme("light")}>Light</button><button className={theme === "dark" ? "selected" : ""} onClick={() => setTheme("dark")}>Dark</button><button>System</button></div></SettingRow><SettingRow label="Editor font" hint="The typeface you write in"><select defaultValue="Literata"><option>Literata</option><option>Georgia</option><option>System serif</option></select></SettingRow><SettingRow label="Font size" hint={`${fontSize}px`}><div className="range-control"><input type="range" min="15" max="24" value={fontSize} onChange={(event) => setFontSize(Number(event.target.value))} /><span>{fontSize}px</span></div></SettingRow><SettingRow label="Writing width" hint="Comfortable measure for long-form writing"><select defaultValue="680 px"><option>600 px</option><option>680 px</option><option>760 px</option></select></SettingRow></div><div className="settings-section"><h2>Writing</h2><SettingRow label="Writing language" hint="Used for word counts and dictionary lookup"><select value={language} onChange={(event) => setLanguage(event.target.value as WritingLanguage)}><option value="en">English</option><option value="pt-PT">Português (Portugal)</option></select></SettingRow><SettingRow label="Daily word goal" hint="A gentle nudge, not a deadline"><div className="number-input"><input defaultValue="500" type="number" /><span>words</span></div></SettingRow></div><div className="settings-section"><h2>Dictionary</h2><p className="settings-note">Select a dictionary file from the Define button when a word is selected. JSON, TSV, CSV, and simple text definitions are supported.</p></div><div className="settings-section"><h2>AI assistance <span className="coming-soon">COMING SOON</span></h2><SettingRow label="Literary synonyms" hint="Contextual alternatives for your selected words"><button className="toggle" aria-label="AI assistance disabled"><i /></button></SettingRow></div></section>;
 }
 
 function SettingRow({ label, hint, children }: { label: string; hint: string; children: ReactNode }) { return <div className="setting-row"><div><strong>{label}</strong><span>{hint}</span></div>{children}</div>; }
