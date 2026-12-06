@@ -42,9 +42,26 @@ function App() {
   const [synonymSuggestions, setSynonymSuggestions] = useState<SynonymSuggestion[]>([]);
   const [synonymBusy, setSynonymBusy] = useState(false);
   const [synonymError, setSynonymError] = useState("");
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIndex, setSearchIndex] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
   const [aiConfigured, setAiConfigured] = useState(false);
   const [aiPreferences, setAiPreferences] = useState<AiPreferences>({ provider: "openai", model: "gpt-4o-mini", suggestionCount: 6, tone: "literary" });
   const words = useMemo(() => text.trim() ? text.trim().split(/\s+/u).length : 0, [text]);
+  const searchMatches = useMemo(() => {
+    if (!searchQuery) return [];
+    const matches: number[] = [];
+    const haystack = text.toLocaleLowerCase();
+    const needle = searchQuery.toLocaleLowerCase();
+    let position = 0;
+    while ((position = haystack.indexOf(needle, position)) !== -1) {
+      matches.push(position);
+      position += needle.length;
+    }
+    return matches;
+  }, [text, searchQuery]);
   const documentTitle = activeFile?.name.replace(/\.md$/i, "") || (workspacePath ? workspacePath.split("/").pop() : "Writing");
   const titlebarLabel = view === "editor" ? documentTitle : view === "stats" ? "Writing" : "Preferences";
 
@@ -66,6 +83,11 @@ function App() {
         setSynonymError("");
         return;
       }
+      if (searchOpen && event.key === "Escape") {
+        event.preventDefault();
+        setSearchOpen(false);
+        return;
+      }
       if (!event.metaKey && !event.ctrlKey && synonymSuggestions.length > 0 && /^[1-9]$/u.test(event.key)) {
         const suggestion = synonymSuggestions[Number(event.key) - 1];
         if (suggestion) {
@@ -82,6 +104,11 @@ function App() {
       if (event.key === "Escape" && focus) {
         event.preventDefault();
         setFocus(false);
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === "f") {
+        event.preventDefault();
+        setSearchOpen(true);
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "f") {
@@ -104,7 +131,10 @@ function App() {
     }
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [selectedWord, language, dictionaryPath, dictionaryResult, focus, synonymBusy, synonymError, synonymSuggestions]);
+  }, [selectedWord, language, dictionaryPath, dictionaryResult, focus, searchOpen, synonymBusy, synonymError, synonymSuggestions]);
+  useEffect(() => {
+    if (searchOpen) window.setTimeout(() => searchInputRef.current?.focus(), 0);
+  }, [searchOpen]);
   useEffect(() => {
     function handleSelection() {
       const selection = window.getSelection()?.toString().trim() ?? "";
@@ -177,8 +207,44 @@ function App() {
     finally { setSynonymBusy(false); }
   }
 
+  function findNext() {
+    if (!searchMatches.length) return;
+    const matchIndex = searchIndex % searchMatches.length;
+    const start = searchMatches[matchIndex];
+    const editor = editorRef.current;
+    const revealMatch = () => {
+      if (!editor) return;
+      const maxScroll = Math.max(0, editor.scrollHeight - editor.clientHeight);
+      const documentPosition = text.length ? start / text.length : 0;
+      editor.scrollTop = Math.max(0, Math.min(maxScroll, documentPosition * editor.scrollHeight - editor.clientHeight * 0.45));
+    };
+    editor?.focus();
+    editor?.setSelectionRange(start, start + searchQuery.length);
+    revealMatch();
+    window.requestAnimationFrame(() => {
+      revealMatch();
+      window.requestAnimationFrame(revealMatch);
+    });
+    setSearchIndex((matchIndex + 1) % searchMatches.length);
+  }
+
   function applySynonym(replacement: string) {
-    if (selectedWord) updateText(text.replace(selectedWord, replacement));
+    if (selectedWord) {
+      const editor = editorRef.current;
+      const selectionStart = editor?.selectionStart ?? -1;
+      const selectionEnd = editor?.selectionEnd ?? -1;
+      const selectedText = selectionStart >= 0 ? text.slice(selectionStart, selectionEnd) : "";
+      const hasMatchingSelection = selectedText.trim() === selectedWord;
+      const start = hasMatchingSelection ? selectionStart : text.indexOf(selectedWord);
+      const end = hasMatchingSelection ? selectionEnd : start + selectedWord.length;
+      if (start >= 0) {
+        updateText(`${text.slice(0, start)}${replacement}${text.slice(end)}`);
+        window.requestAnimationFrame(() => {
+          editorRef.current?.focus();
+          editorRef.current?.setSelectionRange(start + replacement.length, start + replacement.length);
+        });
+      }
+    }
     setSynonymSuggestions([]);
   }
 
@@ -205,7 +271,7 @@ function App() {
     <div className="workspace">
       {showChrome && sidebarOpen && <aside className="sidebar"><div className="sidebar-top"><button className="workspace-label workspace-button" onClick={openWorkspace}><span className="workspace-dot" /> {workspacePath ? workspacePath.split("/").pop() : "Open workspace"}</button><button className="icon-button subtle" aria-label="More workspace options">•••</button></div><div className="sidebar-section-heading"><span>NOTES</span><button className="icon-button subtle" aria-label="Open workspace" onClick={openWorkspace}>＋</button></div><nav className="file-tree" aria-label="Workspace files">{files.length === 0 ? <button className="empty-files" onClick={openWorkspace}>Choose a folder to begin</button> : files.map((file) => <button key={file.path} className={`file-item ${activeFile?.path === file.path ? "active" : ""}`} onClick={() => openFile(file)}><Icon>—</Icon><span>{file.relativePath.replace(/\.md$/i, "")}</span><small>.md</small></button>)}</nav>{fileError && <p className="file-error">{fileError}</p>}<div className="sidebar-bottom"><button className={`nav-item ${view === "stats" ? "active" : ""}`} onClick={() => setView("stats")}><Icon>◔</Icon><span>Writing</span></button><button className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => setView("settings")}><Icon>⚙</Icon><span>Preferences</span></button></div></aside>}
       <main className="main-area">
-        {view === "editor" && <><div className="editor-toolbar"><button className="icon-button subtle" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label="Toggle sidebar">{sidebarOpen ? "‹" : "›"}</button><div className="breadcrumb"><span>{activeFile?.relativePath.split("/").slice(0, -1).join(" / ") || "Drafts"}</span><b>/</b><strong>{activeFile?.name.replace(/\.md$/i, "") || "No document selected"}</strong></div><div className="toolbar-spacer" /><button className="dictionary-button" disabled={!selectedWord || dictionaryBusy} onClick={lookupSelectedWord}>⌕ {dictionaryBusy ? "Looking up…" : "Define"}</button><div className="mode-switch"><button className={editorMode === "source" ? "selected" : ""} onClick={() => setEditorMode("source")}>Source</button><button className={editorMode === "live" ? "selected" : ""} onClick={() => setEditorMode("live")}>Live</button><button className={editorMode === "preview" ? "selected" : ""} onClick={() => setEditorMode("preview")}>Preview</button></div><span className="save-state"><span className={`save-dot ${saved ? "saved" : "saving"}`} />{saved ? "Saved" : "Saving…"}</span><button className="toolbar-button" onClick={() => setFocus(true)}>Focus <kbd>⌘ ⇧ F</kbd></button><button className="icon-button subtle" aria-label="More document options">•••</button></div><section className="editor-wrap"><div className="editor-meta"><span>{activeFile ? "MARKDOWN" : "WELCOME"}</span>&nbsp;<span>{activeFile ? "Last edited just now" : "Open a workspace to begin"}</span></div>{dictionaryResult && <div className="dictionary-popover"><strong>{selectedWord}</strong><div className="dictionary-definition" dangerouslySetInnerHTML={{ __html: sanitizeDictionaryHtml(dictionaryResult) }} />{dictionaryResult.startsWith("No definition") && <button className="dictionary-custom" onClick={chooseCustomDictionary}>Choose another dictionary</button>}<button className="priberam-link" onClick={openInPriberam}>Open in Priberam ↗</button><button onClick={() => setDictionaryResult("")} aria-label="Close definition">×</button></div>}{editorMode === "source" ? <textarea aria-label="Writing editor" className="writing-editor" spellCheck value={text} onSelect={(event) => setSelectedWord(event.currentTarget.value.slice(event.currentTarget.selectionStart, event.currentTarget.selectionEnd).trim().split(/\s+/u)[0] || "")} onChange={(event) => updateText(event.target.value)} style={{ fontSize }} /> : editorMode === "live" ? <LiveMarkdownEditor text={text} onChange={updateText} fontSize={fontSize} /> : <MarkdownPreview text={text} />}</section><footer className="statusbar"><span>{words} words</span><span>{text.length} characters</span><span className="status-spacer" /><button className="daily-count" onClick={() => setView("stats")}><span className="spark">✦</span> {todayWordsAdded} words added today <span className="goal">/ 500</span></button><label className="language-select"><select value={language} onChange={(event) => setLanguage(event.target.value as WritingLanguage)} aria-label="Writing language"><option value="en">English</option><option value="pt-PT">Português (Portugal)</option></select></label></footer></>}
+        {view === "editor" && <><div className="editor-toolbar"><button className="icon-button subtle" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label="Toggle sidebar">{sidebarOpen ? "‹" : "›"}</button><div className="breadcrumb"><span>{activeFile?.relativePath.split("/").slice(0, -1).join(" / ") || "Drafts"}</span><b>/</b><strong>{activeFile?.name.replace(/\.md$/i, "") || "No document selected"}</strong></div><div className="toolbar-spacer" /><button className="dictionary-button" disabled={!selectedWord || dictionaryBusy} onClick={lookupSelectedWord}>⌕ {dictionaryBusy ? "Looking up…" : "Define"}</button><div className="mode-switch"><button className={editorMode === "source" ? "selected" : ""} onClick={() => setEditorMode("source")}>Source</button><button className={editorMode === "live" ? "selected" : ""} onClick={() => setEditorMode("live")}>Live</button><button className={editorMode === "preview" ? "selected" : ""} onClick={() => setEditorMode("preview")}>Preview</button></div><span className="save-state"><span className={`save-dot ${saved ? "saved" : "saving"}`} />{saved ? "Saved" : "Saving…"}</span><button className="toolbar-button" onClick={() => setFocus(true)}>Focus <kbd>⌘ ⇧ F</kbd></button><button className="icon-button subtle" aria-label="More document options">•••</button></div><section className="editor-wrap"><div className="editor-meta"><span>{activeFile ? "MARKDOWN" : "WELCOME"}</span>&nbsp;<span>{activeFile ? "Last edited just now" : "Open a workspace to begin"}</span></div>{searchOpen && <div className="search-bar"><span className="search-icon">⌕</span><input ref={searchInputRef} value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSearchIndex(0); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); findNext(); } }} placeholder="Search in file…" aria-label="Search in opened file" /><span className="search-count">{searchQuery ? `${searchMatches.length ? (searchIndex % searchMatches.length) + 1 : 0} / ${searchMatches.length}` : ""}</span><button onClick={findNext} disabled={!searchMatches.length} aria-label="Find next">↵</button><button onClick={() => setSearchOpen(false)} aria-label="Close search">×</button></div>}{dictionaryResult && <div className="dictionary-popover"><strong>{selectedWord}</strong><div className="dictionary-definition" dangerouslySetInnerHTML={{ __html: sanitizeDictionaryHtml(dictionaryResult) }} />{dictionaryResult.startsWith("No definition") && <button className="dictionary-custom" onClick={chooseCustomDictionary}>Choose another dictionary</button>}<button className="priberam-link" onClick={openInPriberam}>Open in Priberam ↗</button><button onClick={() => setDictionaryResult("")} aria-label="Close definition">×</button></div>}{editorMode === "source" ? <textarea ref={editorRef} aria-label="Writing editor" className="writing-editor" spellCheck value={text} onSelect={(event) => setSelectedWord(event.currentTarget.value.slice(event.currentTarget.selectionStart, event.currentTarget.selectionEnd).trim().split(/\s+/u)[0] || "")} onChange={(event) => updateText(event.target.value)} style={{ fontSize }} /> : editorMode === "live" ? <LiveMarkdownEditor text={text} onChange={updateText} fontSize={fontSize} /> : <MarkdownPreview text={text} />}</section><footer className="statusbar"><span>{words} words</span><span>{text.length} characters</span><span className="status-spacer" /><button className="daily-count" onClick={() => setView("stats")}><span className="spark">✦</span> {todayWordsAdded} words added today <span className="goal">/ 500</span></button><label className="language-select"><select value={language} onChange={(event) => setLanguage(event.target.value as WritingLanguage)} aria-label="Writing language"><option value="en">English</option><option value="pt-PT">Português (Portugal)</option></select></label></footer></>}
         {view === "stats" && <StatsLive onBack={() => setView("editor")} />}
         {view === "settings" && <Settings theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} language={language} setLanguage={setLanguage} aiConfigured={aiConfigured} aiPreferences={aiPreferences} saveAiKey={saveAiKey} saveAiPreferences={async (value) => { await invoke("save_ai_preferences", { preferences: value }); setAiPreferences(value); }} onBack={() => setView("editor")} />}
       </main>

@@ -1139,3 +1139,44 @@ input[type="range"] {
   color: var(--accent) !important;
   vertical-align: 1px;
 }
+.search-bar {
+  position: absolute;
+  z-index: 4;
+  top: 16px;
+  right: 30px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: min(360px, calc(100% - 60px));
+  padding: 6px 8px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  box-shadow: 0 6px 18px #00000012;
+}
+.search-icon,
+.search-count {
+  color: var(--muted);
+  font-size: 11px;
+}
+.search-bar input {
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 11px;
+}
+.search-bar button {
+  padding: 2px 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+}
+.search-bar button:hover:not(:disabled) {
+  color: var(--ink);
+}
+.search-bar button:disabled {
+  opacity: 0.4;
+}
