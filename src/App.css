@@ -11,3 +11,4 @@
 .sidebar{position:relative;overflow:hidden}.file-tree{overflow-y:auto;min-height:0;padding-bottom:12px}.sidebar-bottom{position:sticky;bottom:0;flex-shrink:0;background:var(--sidebar);padding-bottom:2px}
 .app-shell{height:100vh;max-height:100vh;overflow:hidden}.workspace{height:calc(100vh - 48px);overflow:hidden}.main-area{height:100%;overflow:hidden}.sidebar{height:100%;min-height:0}.editor-wrap{min-height:0;overflow-y:auto;overflow-x:hidden}.statusbar{flex-shrink:0}
 .editor-wrap{display:flex;flex-direction:column;overflow:hidden}.editor-wrap .editor-meta{flex-shrink:0}.writing-editor,.markdown-preview{height:auto;min-height:0;flex:1;overflow-y:auto}
+.clear-stats{margin-top:20px;background:transparent;color:var(--muted);font-size:10px;border:1px solid var(--line);border-radius:4px;padding:7px 10px}.clear-stats:hover{color:var(--accent);border-color:var(--accent)}

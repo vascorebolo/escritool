@@ -7,15 +7,10 @@ type View = "editor" | "stats" | "settings";
 type Theme = "light" | "dark";
 type EditorMode = "source" | "live" | "preview";
 
-const initialText = `The city was still asleep when Mara found the letter.
-
-It had been slipped beneath the blue door sometime during the night, folded twice and sealed with a small circle of red wax. No name. No address. Only three words, written in the careful hand she remembered from childhood:
-
-Come to the river.
-
-Outside, Lisbon gathered itself slowly. The first tram rang in the distance; a gull called from the roofs. Mara held the letter to the morning light and felt, beneath the ordinary hush of the street, the faintest movement of something waiting.`;
+const initialText = "";
 
 type WorkspaceFile = { name: string; path: string; relativePath: string; isDirectory: boolean };
+type DailyStats = { localDate: string; wordsAdded: number; wordsRemoved: number; netWords: number };
 
 function Icon({ children, className = "" }: { children: string; className?: string }) {
   return <span className={`icon ${className}`} aria-hidden="true">{children}</span>;
@@ -34,11 +29,13 @@ function App() {
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [activeFile, setActiveFile] = useState<WorkspaceFile | null>(null);
   const [fileError, setFileError] = useState("");
+  const [todayWordsAdded, setTodayWordsAdded] = useState(0);
   const words = useMemo(() => text.trim() ? text.trim().split(/\s+/u).length : 0, [text]);
   const documentTitle = activeFile?.name.replace(/\.md$/i, "") || (workspacePath ? workspacePath.split("/").pop() : "Writing");
   const titlebarLabel = view === "editor" ? documentTitle : view === "stats" ? "Writing" : "Preferences";
 
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
+  useEffect(() => { void refreshTodayStats(); }, [view]);
   useEffect(() => {
     document.title = `lakhavu · ${titlebarLabel}`;
     getCurrentWindow().setTitle(`lakhavu · ${titlebarLabel}`).catch(() => undefined);
@@ -65,6 +62,13 @@ function App() {
     } catch (error) { setFileError(String(error)); }
   }
 
+  async function refreshTodayStats() {
+    try {
+      const current = await invoke<DailyStats[]>("get_writing_stats", { days: 1 });
+      setTodayWordsAdded(current[0]?.wordsAdded ?? 0);
+    } catch { /* The browser preview has no Tauri database. */ }
+  }
+
   async function openFile(file: WorkspaceFile) {
     try {
       const content = await invoke<string>("read_text_file", { path: file.path });
@@ -76,7 +80,11 @@ function App() {
   }
 
   function updateText(value: string) {
+    const change = wordChange(text, value);
     setText(value); setSaved(false);
+    if (activeFile && (change.wordsAdded > 0 || change.wordsRemoved > 0)) {
+      void invoke("record_edit", { documentPath: activeFile.path, wordsAdded: change.wordsAdded, wordsRemoved: change.wordsRemoved, operationType: change.wordsAdded && change.wordsRemoved ? "replace" : change.wordsAdded ? "insert" : "delete" }).then(refreshTodayStats);
+    }
     window.setTimeout(async () => {
       if (activeFile) {
         try { await invoke("write_text_file", { path: activeFile.path, content: value }); setSaved(true); }
@@ -91,13 +99,37 @@ function App() {
     <div className="workspace">
       {showChrome && sidebarOpen && <aside className="sidebar"><div className="sidebar-top"><button className="workspace-label workspace-button" onClick={openWorkspace}><span className="workspace-dot" /> {workspacePath ? workspacePath.split("/").pop() : "Open workspace"}</button><button className="icon-button subtle" aria-label="More workspace options">•••</button></div><div className="sidebar-section-heading"><span>NOTES</span><button className="icon-button subtle" aria-label="Open workspace" onClick={openWorkspace}>＋</button></div><nav className="file-tree" aria-label="Workspace files">{files.length === 0 ? <button className="empty-files" onClick={openWorkspace}>Choose a folder to begin</button> : files.map((file) => <button key={file.path} className={`file-item ${activeFile?.path === file.path ? "active" : ""}`} onClick={() => openFile(file)}><Icon>—</Icon><span>{file.relativePath.replace(/\.md$/i, "")}</span><small>.md</small></button>)}</nav>{fileError && <p className="file-error">{fileError}</p>}<div className="sidebar-bottom"><button className={`nav-item ${view === "stats" ? "active" : ""}`} onClick={() => setView("stats")}><Icon>◔</Icon><span>Writing</span></button><button className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => setView("settings")}><Icon>⚙</Icon><span>Preferences</span></button></div></aside>}
       <main className="main-area">
-        {view === "editor" && <><div className="editor-toolbar"><button className="icon-button subtle" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label="Toggle sidebar">{sidebarOpen ? "‹" : "›"}</button><div className="breadcrumb"><span>{activeFile?.relativePath.split("/").slice(0, -1).join(" / ") || "Drafts"}</span><b>/</b><strong>{activeFile?.name.replace(/\.md$/i, "") || "No document selected"}</strong></div><div className="toolbar-spacer" /><div className="mode-switch"><button className={editorMode === "source" ? "selected" : ""} onClick={() => setEditorMode("source")}>Source</button><button className={editorMode === "live" ? "selected" : ""} onClick={() => setEditorMode("live")}>Live</button><button className={editorMode === "preview" ? "selected" : ""} onClick={() => setEditorMode("preview")}>Preview</button></div><span className="save-state"><span className={`save-dot ${saved ? "saved" : "saving"}`} />{saved ? "Saved" : "Saving…"}</span><button className="toolbar-button" onClick={() => setFocus(true)}>Focus <kbd>⌘ ⇧ F</kbd></button><button className="icon-button subtle" aria-label="More document options">•••</button></div><section className="editor-wrap"><div className="editor-meta"><span>{activeFile ? "MARKDOWN" : "WELCOME"}</span>&nbsp;<span>{activeFile ? "Last edited just now" : "Open a workspace to begin"}</span></div>{editorMode === "source" ? <textarea aria-label="Writing editor" className="writing-editor" spellCheck value={text} onChange={(event) => updateText(event.target.value)} style={{ fontSize }} /> : editorMode === "live" ? <LiveMarkdownEditor text={text} onChange={updateText} fontSize={fontSize} /> : <MarkdownPreview text={text} />}</section><footer className="statusbar"><span>{words} words</span><span>{text.length} characters</span><span className="status-spacer" /><button className="daily-count" onClick={() => setView("stats")}><span className="spark">✦</span> 247 words today <span className="goal">/ 500</span></button><span className="language">English <Icon>⌄</Icon></span></footer></>}
-        {view === "stats" && <Stats words={words} onBack={() => setView("editor")} />}
+        {view === "editor" && <><div className="editor-toolbar"><button className="icon-button subtle" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label="Toggle sidebar">{sidebarOpen ? "‹" : "›"}</button><div className="breadcrumb"><span>{activeFile?.relativePath.split("/").slice(0, -1).join(" / ") || "Drafts"}</span><b>/</b><strong>{activeFile?.name.replace(/\.md$/i, "") || "No document selected"}</strong></div><div className="toolbar-spacer" /><div className="mode-switch"><button className={editorMode === "source" ? "selected" : ""} onClick={() => setEditorMode("source")}>Source</button><button className={editorMode === "live" ? "selected" : ""} onClick={() => setEditorMode("live")}>Live</button><button className={editorMode === "preview" ? "selected" : ""} onClick={() => setEditorMode("preview")}>Preview</button></div><span className="save-state"><span className={`save-dot ${saved ? "saved" : "saving"}`} />{saved ? "Saved" : "Saving…"}</span><button className="toolbar-button" onClick={() => setFocus(true)}>Focus <kbd>⌘ ⇧ F</kbd></button><button className="icon-button subtle" aria-label="More document options">•••</button></div><section className="editor-wrap"><div className="editor-meta"><span>{activeFile ? "MARKDOWN" : "WELCOME"}</span>&nbsp;<span>{activeFile ? "Last edited just now" : "Open a workspace to begin"}</span></div>{editorMode === "source" ? <textarea aria-label="Writing editor" className="writing-editor" spellCheck value={text} onChange={(event) => updateText(event.target.value)} style={{ fontSize }} /> : editorMode === "live" ? <LiveMarkdownEditor text={text} onChange={updateText} fontSize={fontSize} /> : <MarkdownPreview text={text} />}</section><footer className="statusbar"><span>{words} words</span><span>{text.length} characters</span><span className="status-spacer" /><button className="daily-count" onClick={() => setView("stats")}><span className="spark">✦</span> {todayWordsAdded} words added today <span className="goal">/ 500</span></button><span className="language">English <Icon>⌄</Icon></span></footer></>}
+        {view === "stats" && <StatsLive onBack={() => setView("editor")} />}
         {view === "settings" && <Settings theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} onBack={() => setView("editor")} />}
       </main>
     </div>
     {focus && <button className="exit-focus" onClick={() => setFocus(false)}>Exit focus <kbd>Esc</kbd></button>}
   </div>;
+}
+
+function wordChange(previous: string, next: string) {
+  let start = 0;
+  while (start < previous.length && start < next.length && previous[start] === next[start]) start += 1;
+  let previousEnd = previous.length;
+  let nextEnd = next.length;
+  while (previousEnd > start && nextEnd > start && previous[previousEnd - 1] === next[nextEnd - 1]) { previousEnd -= 1; nextEnd -= 1; }
+  const wordPattern = /[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu;
+  return { wordsAdded: (next.slice(start, nextEnd).match(wordPattern) ?? []).length, wordsRemoved: (previous.slice(start, previousEnd).match(wordPattern) ?? []).length };
+}
+
+function StatsLive({ onBack }: { onBack: () => void }) {
+  const [stats, setStats] = useState<DailyStats[]>([]);
+  useEffect(() => { void invoke<DailyStats[]>("get_writing_stats", { days: 7 }).then(setStats).catch(() => setStats([])); }, []);
+  const today = stats[0] ?? { wordsAdded: 0, wordsRemoved: 0, netWords: 0, localDate: "" };
+  const weekAdded = stats.reduce((total, item) => total + item.wordsAdded, 0);
+  const maxAdded = Math.max(1, ...stats.map((item) => item.wordsAdded));
+  async function clearStatistics() {
+    if (!window.confirm("Clear all writing statistics? Your Markdown files will not be changed.")) return;
+    await invoke("clear_statistics");
+    setStats([]);
+  }
+  return <section className="page-view stats-view"><PageHeader eyebrow="WRITING" title="A little every day" description="Your writing practice, gathered quietly over time." onBack={onBack} /><div className="stats-grid"><div className="stat-card primary"><span className="stat-label">WORDS ADDED TODAY</span><strong>{today.wordsAdded}</strong><span>new words</span><div className="progress"><i style={{ width: `${Math.min(100, today.wordsAdded / 5)}%` }} /></div><small>{today.wordsRemoved} words removed · {today.netWords} net</small></div><div className="stat-card"><span className="stat-label">THIS WEEK</span><strong>{weekAdded}</strong><span>words added</span><small className="positive">{stats.length} active days</small></div><div className="stat-card"><span className="stat-label">TODAY NET</span><strong>{today.netWords}</strong><span>net word change</span><small>{today.wordsRemoved} words removed</small></div></div><div className="chart-panel"><div className="panel-heading"><div><span className="stat-label">DAILY ACTIVITY</span><h2>Words added</h2></div><div className="range-tabs"><button className="selected">7 days</button><button>30 days</button><button>90 days</button></div></div><div className="chart"><div className="y-axis"><span>{maxAdded}</span><span>{Math.round(maxAdded / 2)}</span><span>0</span></div><div className="bars">{stats.slice().reverse().map((item) => <div className="bar-column" key={item.localDate}><div className="bar" style={{ height: `${Math.max(3, item.wordsAdded / maxAdded * 100)}%` }} /><span>{item.localDate.slice(5)}</span></div>)}</div></div><button className="clear-stats" onClick={clearStatistics}>Clear statistics</button></div></section>;
 }
 
 function renderInline(text: string): ReactNode[] {
@@ -154,11 +186,6 @@ function serializeLiveEditor(root: HTMLElement) {
     return content;
   };
   return Array.from(root.children).map((element) => { const content = inline(element); const tag = element.tagName.toLowerCase(); if (tag === "h1") return `# ${content}`; if (tag === "h2") return `## ${content}`; if (tag === "h3") return `### ${content}`; if (tag === "ul") return Array.from(element.children).map((item) => `- ${inline(item)}`).join("\n"); if (tag === "blockquote") return content.split("\n").map((line) => `> ${line}`).join("\n"); return content; }).join("\n\n");
-}
-
-function Stats({ words, onBack }: { words: number; onBack: () => void }) {
-  const bars = [42, 64, 32, 76, 52, 88, 48];
-  return <section className="page-view stats-view"><PageHeader eyebrow="WRITING" title="A little every day" description="Your writing practice, gathered quietly over time." onBack={onBack} /><div className="stats-grid"><div className="stat-card primary"><span className="stat-label">TODAY</span><strong>247</strong><span>words written</span><div className="progress"><i style={{ width: "49%" }} /></div><small>49% of your 500 word goal</small></div><div className="stat-card"><span className="stat-label">THIS WEEK</span><strong>{words + 864}</strong><span>words written</span><small className="positive">↑ 18% from last week</small></div><div className="stat-card"><span className="stat-label">STREAK</span><strong>4 <em>days</em></strong><span>current streak</span><small>Best: 12 days</small></div></div><div className="chart-panel"><div className="panel-heading"><div><span className="stat-label">DAILY ACTIVITY</span><h2>Words written</h2></div><div className="range-tabs"><button className="selected">7 days</button><button>30 days</button><button>90 days</button></div></div><div className="chart"><div className="y-axis"><span>500</span><span>250</span><span>0</span></div><div className="bars">{bars.map((height, index) => <div className="bar-column" key={index}><div className="bar" style={{ height: `${height}%` }} /><span>{["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][index]}</span></div>)}</div></div></div></section>;
 }
 
 function PageHeader({ eyebrow, title, description, onBack }: { eyebrow: string; title: string; description: string; onBack: () => void }) { return <div className="page-header"><button className="back-button" onClick={onBack}>‹ <span>Back to writing</span></button><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{description}</p></div>; }
