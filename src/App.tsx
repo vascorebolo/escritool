@@ -13,6 +13,8 @@ const initialText = "";
 
 type WorkspaceFile = { name: string; path: string; relativePath: string; isDirectory: boolean };
 type DailyStats = { localDate: string; wordsAdded: number; wordsRemoved: number; netWords: number };
+type SynonymSuggestion = { replacement: string; explanation: string; register?: string };
+type AiPreferences = { provider: "openai" | "ollama"; model: string; suggestionCount: number; tone: string };
 
 function Icon({ children, className = "" }: { children: string; className?: string }) {
   return <span className={`icon ${className}`} aria-hidden="true">{children}</span>;
@@ -37,12 +39,19 @@ function App() {
   const [dictionaryPath, setDictionaryPath] = useState("");
   const [dictionaryResult, setDictionaryResult] = useState("");
   const [dictionaryBusy, setDictionaryBusy] = useState(false);
+  const [synonymSuggestions, setSynonymSuggestions] = useState<SynonymSuggestion[]>([]);
+  const [synonymBusy, setSynonymBusy] = useState(false);
+  const [synonymError, setSynonymError] = useState("");
+  const [aiConfigured, setAiConfigured] = useState(false);
+  const [aiPreferences, setAiPreferences] = useState<AiPreferences>({ provider: "openai", model: "gpt-4o-mini", suggestionCount: 6, tone: "literary" });
   const words = useMemo(() => text.trim() ? text.trim().split(/\s+/u).length : 0, [text]);
   const documentTitle = activeFile?.name.replace(/\.md$/i, "") || (workspacePath ? workspacePath.split("/").pop() : "Writing");
   const titlebarLabel = view === "editor" ? documentTitle : view === "stats" ? "Writing" : "Preferences";
 
   useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
   useEffect(() => { void refreshTodayStats(); }, [view]);
+  useEffect(() => { void invoke<boolean>("has_openai_api_key").then(setAiConfigured).catch(() => undefined); }, []);
+  useEffect(() => { void invoke<AiPreferences>("get_ai_preferences").then(setAiPreferences).catch(() => undefined); }, []);
   useEffect(() => {
     document.title = `lakhavu · ${titlebarLabel}`;
     getCurrentWindow().setTitle(`lakhavu · ${titlebarLabel}`).catch(() => undefined);
@@ -71,6 +80,10 @@ function App() {
       if (event.metaKey && !event.shiftKey && event.key.toLowerCase() === "d" && selectedWord) {
         event.preventDefault();
         void lookupSelectedWord();
+      }
+      if (event.metaKey && !event.shiftKey && event.key.toLowerCase() === "l" && selectedWord) {
+        event.preventDefault();
+        void requestSynonyms();
       }
     }
     window.addEventListener("keydown", handleShortcut);
@@ -137,6 +150,24 @@ function App() {
     try { await openUrl(url); } catch { window.open(url, "_blank", "noopener,noreferrer"); }
   }
 
+  async function requestSynonyms() {
+    setSynonymBusy(true); setSynonymError(""); setSynonymSuggestions([]);
+    try {
+      const start = text.indexOf(selectedWord);
+      const context = start >= 0 ? text.slice(Math.max(0, start - 180), Math.min(text.length, start + selectedWord.length + 180)) : text.slice(0, 360);
+      const result = await invoke<SynonymSuggestion[]>("suggest_synonyms", { request: { selection: selectedWord, context, language } });
+      setSynonymSuggestions(result);
+    } catch (error) { setSynonymError(String(error)); }
+    finally { setSynonymBusy(false); }
+  }
+
+  function applySynonym(replacement: string) {
+    if (selectedWord) updateText(text.replace(selectedWord, replacement));
+    setSynonymSuggestions([]);
+  }
+
+  async function saveAiKey(apiKey: string) { await invoke("save_openai_api_key", { apiKey }); setAiConfigured(true); }
+
   function updateText(value: string) {
     const change = wordChange(text, value);
     setText(value); setSaved(false);
@@ -153,13 +184,14 @@ function App() {
   const showChrome = !focus;
 
   return <div className={`app-shell ${focus ? "is-focus" : ""}`}>
+    {(synonymBusy || synonymError || synonymSuggestions.length > 0) && <div className="synonym-popover"><div className="synonym-heading"><strong>Literary alternatives</strong><button onClick={() => { setSynonymSuggestions([]); setSynonymError(""); }} aria-label="Close synonyms">×</button></div>{synonymBusy && <p className="synonym-status">Finding alternatives for “{selectedWord}”…</p>}{synonymError && <p className="synonym-error">{synonymError}</p>}{synonymSuggestions.map((suggestion) => <button className="synonym-option" key={suggestion.replacement} onClick={() => applySynonym(suggestion.replacement)}><strong>{suggestion.replacement}</strong><span>{suggestion.explanation}</span>{suggestion.register && <small>{suggestion.register}</small>}</button>)}</div>}
     {showChrome && <header className="titlebar"><div className="traffic-lights"><i /><i /><i /></div><div className="app-title">lakhavu <span>·</span> {titlebarLabel}</div><div className="titlebar-actions"><button className="icon-button" aria-label="Toggle theme" onClick={() => setTheme(theme === "light" ? "dark" : "light")}><Icon>{theme === "light" ? "☼" : "☾"}</Icon></button><button className="icon-button" aria-label="Focus mode" onClick={() => setFocus(true)}><Icon>⌗</Icon></button></div></header>}
     <div className="workspace">
       {showChrome && sidebarOpen && <aside className="sidebar"><div className="sidebar-top"><button className="workspace-label workspace-button" onClick={openWorkspace}><span className="workspace-dot" /> {workspacePath ? workspacePath.split("/").pop() : "Open workspace"}</button><button className="icon-button subtle" aria-label="More workspace options">•••</button></div><div className="sidebar-section-heading"><span>NOTES</span><button className="icon-button subtle" aria-label="Open workspace" onClick={openWorkspace}>＋</button></div><nav className="file-tree" aria-label="Workspace files">{files.length === 0 ? <button className="empty-files" onClick={openWorkspace}>Choose a folder to begin</button> : files.map((file) => <button key={file.path} className={`file-item ${activeFile?.path === file.path ? "active" : ""}`} onClick={() => openFile(file)}><Icon>—</Icon><span>{file.relativePath.replace(/\.md$/i, "")}</span><small>.md</small></button>)}</nav>{fileError && <p className="file-error">{fileError}</p>}<div className="sidebar-bottom"><button className={`nav-item ${view === "stats" ? "active" : ""}`} onClick={() => setView("stats")}><Icon>◔</Icon><span>Writing</span></button><button className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => setView("settings")}><Icon>⚙</Icon><span>Preferences</span></button></div></aside>}
       <main className="main-area">
         {view === "editor" && <><div className="editor-toolbar"><button className="icon-button subtle" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label="Toggle sidebar">{sidebarOpen ? "‹" : "›"}</button><div className="breadcrumb"><span>{activeFile?.relativePath.split("/").slice(0, -1).join(" / ") || "Drafts"}</span><b>/</b><strong>{activeFile?.name.replace(/\.md$/i, "") || "No document selected"}</strong></div><div className="toolbar-spacer" /><button className="dictionary-button" disabled={!selectedWord || dictionaryBusy} onClick={lookupSelectedWord}>⌕ {dictionaryBusy ? "Looking up…" : "Define"}</button><div className="mode-switch"><button className={editorMode === "source" ? "selected" : ""} onClick={() => setEditorMode("source")}>Source</button><button className={editorMode === "live" ? "selected" : ""} onClick={() => setEditorMode("live")}>Live</button><button className={editorMode === "preview" ? "selected" : ""} onClick={() => setEditorMode("preview")}>Preview</button></div><span className="save-state"><span className={`save-dot ${saved ? "saved" : "saving"}`} />{saved ? "Saved" : "Saving…"}</span><button className="toolbar-button" onClick={() => setFocus(true)}>Focus <kbd>⌘ ⇧ F</kbd></button><button className="icon-button subtle" aria-label="More document options">•••</button></div><section className="editor-wrap"><div className="editor-meta"><span>{activeFile ? "MARKDOWN" : "WELCOME"}</span>&nbsp;<span>{activeFile ? "Last edited just now" : "Open a workspace to begin"}</span></div>{dictionaryResult && <div className="dictionary-popover"><strong>{selectedWord}</strong><div className="dictionary-definition" dangerouslySetInnerHTML={{ __html: sanitizeDictionaryHtml(dictionaryResult) }} />{dictionaryResult.startsWith("No definition") && <button className="dictionary-custom" onClick={chooseCustomDictionary}>Choose another dictionary</button>}<button className="priberam-link" onClick={openInPriberam}>Open in Priberam ↗</button><button onClick={() => setDictionaryResult("")} aria-label="Close definition">×</button></div>}{editorMode === "source" ? <textarea aria-label="Writing editor" className="writing-editor" spellCheck value={text} onSelect={(event) => setSelectedWord(event.currentTarget.value.slice(event.currentTarget.selectionStart, event.currentTarget.selectionEnd).trim().split(/\s+/u)[0] || "")} onChange={(event) => updateText(event.target.value)} style={{ fontSize }} /> : editorMode === "live" ? <LiveMarkdownEditor text={text} onChange={updateText} fontSize={fontSize} /> : <MarkdownPreview text={text} />}</section><footer className="statusbar"><span>{words} words</span><span>{text.length} characters</span><span className="status-spacer" /><button className="daily-count" onClick={() => setView("stats")}><span className="spark">✦</span> {todayWordsAdded} words added today <span className="goal">/ 500</span></button><label className="language-select"><select value={language} onChange={(event) => setLanguage(event.target.value as WritingLanguage)} aria-label="Writing language"><option value="en">English</option><option value="pt-PT">Português (Portugal)</option></select></label></footer></>}
         {view === "stats" && <StatsLive onBack={() => setView("editor")} />}
-        {view === "settings" && <Settings theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} language={language} setLanguage={setLanguage} onBack={() => setView("editor")} />}
+        {view === "settings" && <Settings theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} language={language} setLanguage={setLanguage} aiConfigured={aiConfigured} aiPreferences={aiPreferences} saveAiKey={saveAiKey} saveAiPreferences={async (value) => { await invoke("save_ai_preferences", { preferences: value }); setAiPreferences(value); }} onBack={() => setView("editor")} />}
       </main>
     </div>
     {focus && <button className="exit-focus" onClick={() => setFocus(false)}>Exit focus <kbd>Esc</kbd></button>}
@@ -263,8 +295,25 @@ function serializeLiveEditor(root: HTMLElement) {
 
 function PageHeader({ eyebrow, title, description, onBack }: { eyebrow: string; title: string; description: string; onBack: () => void }) { return <div className="page-header"><button className="back-button" onClick={onBack}>‹ <span>Back to writing</span></button><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{description}</p></div>; }
 
-function Settings({ theme, setTheme, fontSize, setFontSize, language, setLanguage, onBack }: { theme: Theme; setTheme: (theme: Theme) => void; fontSize: number; setFontSize: (size: number) => void; language: WritingLanguage; setLanguage: (language: WritingLanguage) => void; onBack: () => void }) {
-  return <section className="page-view settings-view"><PageHeader eyebrow="PREFERENCES" title="Make it yours" description="A quiet space, tuned to the way you think." onBack={onBack} /><div className="settings-section"><h2>Appearance</h2><SettingRow label="Theme" hint="Choose how lakhavu looks"><div className="segmented"><button className={theme === "light" ? "selected" : ""} onClick={() => setTheme("light")}>Light</button><button className={theme === "dark" ? "selected" : ""} onClick={() => setTheme("dark")}>Dark</button><button>System</button></div></SettingRow><SettingRow label="Editor font" hint="The typeface you write in"><select defaultValue="Literata"><option>Literata</option><option>Georgia</option><option>System serif</option></select></SettingRow><SettingRow label="Font size" hint={`${fontSize}px`}><div className="range-control"><input type="range" min="15" max="24" value={fontSize} onChange={(event) => setFontSize(Number(event.target.value))} /><span>{fontSize}px</span></div></SettingRow><SettingRow label="Writing width" hint="Comfortable measure for long-form writing"><select defaultValue="680 px"><option>600 px</option><option>680 px</option><option>760 px</option></select></SettingRow></div><div className="settings-section"><h2>Writing</h2><SettingRow label="Writing language" hint="Used for word counts and dictionary lookup"><select value={language} onChange={(event) => setLanguage(event.target.value as WritingLanguage)}><option value="en">English</option><option value="pt-PT">Português (Portugal)</option></select></SettingRow><SettingRow label="Daily word goal" hint="A gentle nudge, not a deadline"><div className="number-input"><input defaultValue="500" type="number" /><span>words</span></div></SettingRow></div><div className="settings-section"><h2>Dictionary</h2><p className="settings-note">Select a dictionary file from the Define button when a word is selected. JSON, TSV, CSV, and simple text definitions are supported.</p></div><div className="settings-section"><h2>AI assistance <span className="coming-soon">COMING SOON</span></h2><SettingRow label="Literary synonyms" hint="Contextual alternatives for your selected words"><button className="toggle" aria-label="AI assistance disabled"><i /></button></SettingRow></div></section>;
+function Settings({ theme, setTheme, fontSize, setFontSize, language, setLanguage, aiConfigured, aiPreferences, saveAiKey, saveAiPreferences, onBack }: { theme: Theme; setTheme: (theme: Theme) => void; fontSize: number; setFontSize: (size: number) => void; language: WritingLanguage; setLanguage: (language: WritingLanguage) => void; aiConfigured: boolean; aiPreferences: AiPreferences; saveAiKey: (apiKey: string) => Promise<void>; saveAiPreferences: (preferences: AiPreferences) => Promise<void>; onBack: () => void }) {
+  return <section className="page-view settings-view"><SettingsBase theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} language={language} setLanguage={setLanguage} onBack={onBack} /><AiSettings configured={aiConfigured} preferences={aiPreferences} save={saveAiKey} savePreferences={saveAiPreferences} /></section>;
+}
+
+function SettingsBase({ theme, setTheme, fontSize, setFontSize, language, setLanguage, onBack }: { theme: Theme; setTheme: (theme: Theme) => void; fontSize: number; setFontSize: (size: number) => void; language: WritingLanguage; setLanguage: (language: WritingLanguage) => void; onBack: () => void }) {
+  return <section className="page-view settings-view"><PageHeader eyebrow="PREFERENCES" title="Make it yours" description="A quiet space, tuned to the way you think." onBack={onBack} /><div className="settings-section"><h2>Appearance</h2><SettingRow label="Theme" hint="Choose how lakhavu looks"><div className="segmented"><button className={theme === "light" ? "selected" : ""} onClick={() => setTheme("light")}>Light</button><button className={theme === "dark" ? "selected" : ""} onClick={() => setTheme("dark")}>Dark</button><button>System</button></div></SettingRow><SettingRow label="Editor font" hint="The typeface you write in"><select defaultValue="Literata"><option>Literata</option><option>Georgia</option><option>System serif</option></select></SettingRow><SettingRow label="Font size" hint={`${fontSize}px`}><div className="range-control"><input type="range" min="15" max="24" value={fontSize} onChange={(event) => setFontSize(Number(event.target.value))} /><span>{fontSize}px</span></div></SettingRow><SettingRow label="Writing width" hint="Comfortable measure for long-form writing"><select defaultValue="680 px"><option>600 px</option><option>680 px</option><option>760 px</option></select></SettingRow></div><div className="settings-section"><h2>Writing</h2><SettingRow label="Writing language" hint="Used for word counts and dictionary lookup"><select value={language} onChange={(event) => setLanguage(event.target.value as WritingLanguage)}><option value="en">English</option><option value="pt-PT">Português (Portugal)</option></select></SettingRow><SettingRow label="Daily word goal" hint="A gentle nudge, not a deadline"><div className="number-input"><input defaultValue="500" type="number" /><span>words</span></div></SettingRow></div><div className="settings-section"><h2>Dictionary</h2><p className="settings-note">Select a dictionary file from the Define button when a word is selected. JSON, TSV, CSV, and simple text definitions are supported.</p></div></section>;
+}
+
+function AiSettings({ configured, preferences, save, savePreferences }: { configured: boolean; preferences: AiPreferences; save: (apiKey: string) => Promise<void>; savePreferences: (preferences: AiPreferences) => Promise<void> }) {
+  const [apiKey, setApiKey] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [status, setStatus] = useState("");
+  const [provider, setProvider] = useState<AiPreferences["provider"]>(preferences.provider);
+  const [model, setModel] = useState(preferences.model);
+  const [suggestionCount, setSuggestionCount] = useState(preferences.suggestionCount);
+  const [tone, setTone] = useState(preferences.tone);
+  async function handleSave() { if (!apiKey.trim()) return; setSaving(true); setStatus(""); try { await save(apiKey.trim()); setApiKey(""); setStatus("Saved securely in macOS Keychain."); } catch (error) { setStatus(`Could not save key: ${String(error)}`); } finally { setSaving(false); } }
+  async function handlePreferences() { await savePreferences({ provider, model, suggestionCount, tone }); setStatus("Synonym preferences saved."); }
+  return <section className="page-view ai-settings"><div className="settings-section"><h2>AI provider</h2><div className="ai-preference-row"><label>Provider<select value={provider} onChange={(event) => { const next = event.target.value as AiPreferences["provider"]; setProvider(next); if (next === "ollama" && model === "gpt-4o-mini") setModel("llama3.2"); }}><option value="openai">OpenAI</option><option value="ollama">Ollama (local)</option></select></label></div><p className="settings-note">{provider === "ollama" ? "Uses Ollama on this Mac at 127.0.0.1:11434. Start it with `ollama serve` and make sure the selected model is installed." : configured ? "OpenAI API key is stored securely in macOS Keychain." : "Add an OpenAI API key to enable literary synonyms. It is never stored in the workspace."}</p>{provider === "openai" && <div className="ai-key-row"><input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="sk-…" aria-label="OpenAI API key" /><button onClick={handleSave} disabled={!apiKey.trim() || saving}>{saving ? "Saving…" : "Save key"}</button></div>}{status && <p className={`ai-key-status ${status.startsWith("Could") ? "error" : "success"}`}>{status}</p>}</div><div className="settings-section"><h2>Synonym preferences</h2><div className="ai-preference-row"><label>Model<input value={model} onChange={(event) => setModel(event.target.value)} /></label><label>Suggestions<select value={suggestionCount} onChange={(event) => setSuggestionCount(Number(event.target.value))}><option value={5}>5</option><option value={6}>6</option><option value={7}>7</option><option value={8}>8</option></select></label><label>Voice<select value={tone} onChange={(event) => setTone(event.target.value)}><option value="literary">Literary</option><option value="poetic">Poetic</option><option value="precise">Precise</option><option value="subtle">Subtle</option></select></label></div><button className="save-preferences" onClick={handlePreferences}>Save synonym preferences</button></div></section>;
 }
 
 function SettingRow({ label, hint, children }: { label: string; hint: string; children: ReactNode }) { return <div className="setting-row"><div><strong>{label}</strong><span>{hint}</span></div>{children}</div>; }

@@ -1,10 +1,13 @@
+use async_trait::async_trait;
 use chrono::Local;
 use flate2::read::GzDecoder;
+use keyring::Entry;
 use rusqlite::{Connection, params};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use tauri::Manager;
 
 #[derive(Debug, Serialize)]
@@ -23,6 +26,218 @@ struct DailyStats {
     words_added: i64,
     words_removed: i64,
     net_words: i64,
+}
+
+#[derive(Debug, Deserialize)]
+struct SynonymRequest {
+    selection: String,
+    context: String,
+    language: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SynonymSuggestion {
+    replacement: String,
+    explanation: String,
+    register: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AiPreferences {
+    provider: String,
+    model: String,
+    suggestion_count: u8,
+    tone: String,
+}
+
+struct OpenAiKeyState(Mutex<Option<String>>);
+
+#[async_trait]
+trait AiProvider {
+    async fn suggest_synonyms(
+        &self,
+        request: &SynonymRequest,
+    ) -> Result<Vec<SynonymSuggestion>, String>;
+}
+
+struct OpenAiProvider {
+    api_key: String,
+    model: String,
+    suggestion_count: u8,
+    tone: String,
+}
+
+struct OllamaProvider {
+    model: String,
+    suggestion_count: u8,
+    tone: String,
+}
+
+#[async_trait]
+impl AiProvider for OllamaProvider {
+    async fn suggest_synonyms(
+        &self,
+        request: &SynonymRequest,
+    ) -> Result<Vec<SynonymSuggestion>, String> {
+        let client = reqwest::Client::new();
+        let system = format!(
+            "You are a literary editor. Return JSON only with a suggestions array containing exactly {} concise objects. The desired tone is {}. Each object must have replacement, explanation, and register. Preserve grammar, number, gender, meaning, tone, and regional language.",
+            self.suggestion_count, self.tone
+        );
+        let user = format!(
+            "Language: {}\nSelected expression: {}\nSurrounding context: {}",
+            request.language, request.selection, request.context
+        );
+        let response = client
+            .post("http://127.0.0.1:11434/api/chat")
+            .json(&serde_json::json!({
+                "model": self.model,
+                "stream": false,
+                "format": "json",
+                "think": false,
+                "keep_alive": "5m",
+                "options": { "temperature": 0.4, "num_predict": 450 },
+                "messages": [
+                    { "role": "system", "content": system },
+                    { "role": "user", "content": user }
+                ]
+            }))
+            .send()
+            .await
+            .map_err(|error| format!("Could not connect to Ollama at 127.0.0.1:11434: {error}"))?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            return Err(format!("Ollama returned {status}: {body}"));
+        }
+        let body: serde_json::Value = response.json().await.map_err(|error| error.to_string())?;
+        let content = body["message"]["content"]
+            .as_str()
+            .ok_or("Ollama returned no message content")?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(content).map_err(|error| error.to_string())?;
+        serde_json::from_value(parsed["suggestions"].clone()).map_err(|error| error.to_string())
+    }
+}
+
+#[async_trait]
+impl AiProvider for OpenAiProvider {
+    async fn suggest_synonyms(
+        &self,
+        request: &SynonymRequest,
+    ) -> Result<Vec<SynonymSuggestion>, String> {
+        let client = reqwest::Client::new();
+        let system = format!(
+            "You are a literary editor. Return JSON only with a suggestions array containing {} objects. The desired tone is {}. Each object must have replacement, explanation, and register. Preserve grammar, number, gender, meaning, tone, and regional language.",
+            self.suggestion_count, self.tone
+        );
+        let user = format!(
+            "Language: {}\nSelected expression: {}\nSurrounding context: {}",
+            request.language, request.selection, request.context
+        );
+        let response = client.post("https://api.openai.com/v1/chat/completions")
+            .bearer_auth(&self.api_key)
+            .json(&serde_json::json!({
+                "model": self.model,
+                "temperature": 0.7,
+                "max_completion_tokens": 700,
+                "response_format": { "type": "json_object" },
+                "messages": [{ "role": "system", "content": system }, { "role": "user", "content": user }]
+            }))
+            .send().await.map_err(|error| error.to_string())?;
+        if !response.status().is_success() {
+            let status = response.status();
+            let body = response.text().await.unwrap_or_default();
+            let parsed: serde_json::Value = serde_json::from_str(&body).unwrap_or_default();
+            let error = &parsed["error"];
+            let code = error["code"].as_str().unwrap_or("unknown_code");
+            let message = error["message"]
+                .as_str()
+                .unwrap_or("No additional message returned.");
+            return Err(format!("OpenAI returned {status} ({code}): {message}"));
+        }
+        let body: serde_json::Value = response.json().await.map_err(|error| error.to_string())?;
+        let content = body["choices"][0]["message"]["content"]
+            .as_str()
+            .ok_or("AI provider returned no content")?;
+        let parsed: serde_json::Value =
+            serde_json::from_str(content).map_err(|error| error.to_string())?;
+        serde_json::from_value(parsed["suggestions"].clone()).map_err(|error| error.to_string())
+    }
+}
+
+fn keychain_entry() -> Result<Entry, String> {
+    Entry::new("com.vascorebolo.lakhavu", "openai-api-key").map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+fn save_openai_api_key(
+    api_key: String,
+    state: tauri::State<'_, OpenAiKeyState>,
+) -> Result<(), String> {
+    let entry = keychain_entry()?;
+    entry
+        .set_password(&api_key)
+        .map_err(|error| error.to_string())?;
+    entry.get_password().map(|_| ()).map_err(|error| {
+        format!("Keychain write succeeded but the key could not be read back: {error}")
+    })?;
+    *state
+        .0
+        .lock()
+        .map_err(|_| "OpenAI key state is unavailable.".to_string())? = Some(api_key);
+    Ok(())
+}
+
+#[tauri::command]
+fn has_openai_api_key(state: tauri::State<'_, OpenAiKeyState>) -> Result<bool, String> {
+    if state
+        .0
+        .lock()
+        .map_err(|_| "OpenAI key state is unavailable.".to_string())?
+        .is_some()
+    {
+        return Ok(true);
+    }
+    Ok(keychain_entry()?.get_password().is_ok())
+}
+
+#[tauri::command]
+async fn suggest_synonyms(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, OpenAiKeyState>,
+    request: SynonymRequest,
+) -> Result<Vec<SynonymSuggestion>, String> {
+    let preferences = get_ai_preferences(app)?;
+    if preferences.provider == "ollama" {
+        return OllamaProvider {
+                model: preferences.model,
+                suggestion_count: preferences.suggestion_count,
+                tone: preferences.tone,
+            }
+            .suggest_synonyms(&request)
+            .await;
+    }
+    let api_key = state
+        .0
+        .lock()
+        .map_err(|_| "OpenAI key state is unavailable.".to_string())?
+        .clone()
+        .or_else(|| keychain_entry().ok().and_then(|entry| entry.get_password().ok()))
+        .ok_or_else(|| {
+            "Could not read the OpenAI API key from macOS Keychain: no matching entry found"
+                .to_string()
+        })?;
+    OpenAiProvider {
+        api_key,
+        model: preferences.model,
+        suggestion_count: preferences.suggestion_count,
+        tone: preferences.tone,
+    }
+    .suggest_synonyms(&request)
+    .await
 }
 
 fn open_database(app: &tauri::AppHandle) -> Result<Connection, String> {
@@ -47,7 +262,66 @@ fn open_database(app: &tauri::AppHandle) -> Result<Connection, String> {
         CREATE INDEX IF NOT EXISTS idx_edit_events_local_date ON edit_events(local_date);",
         )
         .map_err(|error| error.to_string())?;
+    connection
+        .execute_batch(
+            "CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         INSERT OR IGNORE INTO app_settings (key, value) VALUES ('ai_model', 'gpt-4o-mini');
+         INSERT OR IGNORE INTO app_settings (key, value) VALUES ('ai_provider', 'openai');
+         INSERT OR IGNORE INTO app_settings (key, value) VALUES ('ai_suggestion_count', '6');
+         INSERT OR IGNORE INTO app_settings (key, value) VALUES ('ai_tone', 'literary');",
+        )
+        .map_err(|error| error.to_string())?;
     Ok(connection)
+}
+
+#[tauri::command]
+fn get_ai_preferences(app: tauri::AppHandle) -> Result<AiPreferences, String> {
+    let connection = open_database(&app)?;
+    let read = |key: &str, fallback: &str| {
+        connection
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                [key],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap_or_else(|_| fallback.to_string())
+    };
+    Ok(AiPreferences {
+        provider: read("ai_provider", "openai"),
+        model: read("ai_model", "gpt-4o-mini"),
+        suggestion_count: read("ai_suggestion_count", "6").parse().unwrap_or(6),
+        tone: read("ai_tone", "literary"),
+    })
+}
+
+#[tauri::command]
+fn save_ai_preferences(app: tauri::AppHandle, preferences: AiPreferences) -> Result<(), String> {
+    let connection = open_database(&app)?;
+    connection
+        .execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('ai_provider', ?1)",
+            [&preferences.provider],
+        )
+        .map_err(|error| error.to_string())?;
+    connection
+        .execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('ai_model', ?1)",
+            [&preferences.model],
+        )
+        .map_err(|error| error.to_string())?;
+    connection
+        .execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('ai_suggestion_count', ?1)",
+            [preferences.suggestion_count.to_string()],
+        )
+        .map_err(|error| error.to_string())?;
+    connection
+        .execute(
+            "INSERT OR REPLACE INTO app_settings (key, value) VALUES ('ai_tone', ?1)",
+            [&preferences.tone],
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -276,12 +550,27 @@ fn write_text_file(path: String, content: String) -> Result<(), String> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(OpenAiKeyState(Mutex::new(None)))
+        .setup(|app| {
+            let stored = keychain_entry()
+                .ok()
+                .and_then(|entry| entry.get_password().ok());
+            if let Ok(mut state) = app.state::<OpenAiKeyState>().0.lock() {
+                *state = stored;
+            }
+            Ok(())
+        })
         .plugin(tauri_plugin_opener::init())
         .invoke_handler(tauri::generate_handler![
             pick_workspace,
             pick_dictionary,
             lookup_dictionary,
             lookup_bundled_dictionary,
+            save_openai_api_key,
+            has_openai_api_key,
+            suggest_synonyms,
+            get_ai_preferences,
+            save_ai_preferences,
             list_workspace,
             read_text_file,
             write_text_file,
