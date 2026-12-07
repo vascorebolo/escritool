@@ -660,6 +660,12 @@ input[type="range"] {
   background: var(--surface);
   border-radius: 50%;
 }
+.toggle.enabled {
+  background: var(--accent);
+}
+.toggle.enabled i {
+  transform: translateX(14px);
+}
 @media (max-width: 850px) {
   .page-view {
     padding-left: 40px;
@@ -1287,6 +1293,21 @@ input[type="range"] {
 .daily-count {
   display: inline-flex;
   align-items: center;
+  gap: 7px;
+}
+.daily-metrics {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.daily-added {
+  color: #769a6e;
+}
+.daily-removed {
+  color: #a95342;
+}
+.daily-net {
+  color: var(--muted);
 }
 .sidebar-icon {
   flex: 0 0 auto;

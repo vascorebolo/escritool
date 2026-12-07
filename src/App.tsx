@@ -22,6 +22,8 @@ import {
   Sparkles,
   Sun,
   Undo2,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import "./App.css";
@@ -30,6 +32,8 @@ type View = "editor" | "stats" | "settings";
 type Theme = "light" | "dark";
 type EditorMode = "source" | "live" | "preview";
 type WritingLanguage = "en" | "pt-PT";
+type TypingSoundKind = "key" | "space" | "enter" | "backspace";
+type TypingSoundStyle = "typewriter" | "chime" | "droplet";
 
 const initialText = "";
 
@@ -38,6 +42,7 @@ type WorkspaceFile = {
   path: string;
   relativePath: string;
   isDirectory: boolean;
+  modifiedAt: number;
 };
 type DailyStats = {
   localDate: string;
@@ -80,11 +85,16 @@ function App() {
   const [historyIndex, setHistoryIndex] = useState(0);
   const [fontSize, setFontSize] = useState(18);
   const [editorMode, setEditorMode] = useState<EditorMode>("source");
+  const [typingSounds, setTypingSounds] = useState(() => localStorage.getItem("escritool.typingSounds") === "true");
+  const [typingVolume, setTypingVolume] = useState(() => Number(localStorage.getItem("escritool.typingVolume")) || 0.18);
+  const [typingSoundStyle, setTypingSoundStyle] = useState<TypingSoundStyle>(() => localStorage.getItem("escritool.typingSoundStyle") === "chime" ? "chime" : "typewriter");
   const [workspacePath, setWorkspacePath] = useState("");
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [activeFile, setActiveFile] = useState<WorkspaceFile | null>(null);
   const [fileError, setFileError] = useState("");
   const [todayWordsAdded, setTodayWordsAdded] = useState(0);
+  const [todayWordsRemoved, setTodayWordsRemoved] = useState(0);
+  const [todayNetWords, setTodayNetWords] = useState(0);
   const [language, setLanguage] = useState<WritingLanguage>("pt-PT");
   const [selectedWord, setSelectedWord] = useState("");
   const [dictionaryPath, setDictionaryPath] = useState("");
@@ -100,6 +110,7 @@ function App() {
   const [searchIndex, setSearchIndex] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
   const textRef = useRef(initialText);
   const activeFileRef = useRef<WorkspaceFile | null>(null);
   const historyRef = useRef<HistoryEntry[]>([]);
@@ -144,6 +155,47 @@ function App() {
         ? "Writing"
         : "Preferences";
 
+  function playTypingSound(kind: TypingSoundKind) {
+    if (!typingSounds || typingVolume <= 0 || !window.AudioContext) return;
+    const context = audioContextRef.current ?? new window.AudioContext();
+    audioContextRef.current = context;
+    if (context.state === "suspended") void context.resume();
+    const now = context.currentTime;
+    const frequencies = typingSoundStyle === "chime" ? {
+      key: [660, 740, 830, 988],
+      space: [523, 587],
+      enter: [392, 440],
+      backspace: [587, 659],
+    }[kind] : typingSoundStyle === "droplet" ? {
+      key: [210, 235, 260, 285],
+      space: [165, 185],
+      enter: [125, 145],
+      backspace: [185, 210],
+    }[kind] : {
+      key: [145, 165, 185],
+      space: [105, 118],
+      enter: [78, 88],
+      backspace: [125, 138],
+    }[kind];
+    const frequency = frequencies[Math.floor(Math.random() * frequencies.length)];
+    const duration = typingSoundStyle === "chime" ? (kind === "enter" ? 0.16 : 0.095) : typingSoundStyle === "droplet" ? (kind === "enter" ? 0.12 : 0.075) : (kind === "enter" ? 0.065 : kind === "space" ? 0.035 : 0.025);
+    const oscillator = context.createOscillator();
+    const gain = context.createGain();
+    oscillator.type = typingSoundStyle === "chime" || typingSoundStyle === "droplet" ? "sine" : kind === "enter" ? "sine" : "triangle";
+    oscillator.frequency.setValueAtTime(frequency, now);
+    if (typingSoundStyle === "chime") oscillator.frequency.exponentialRampToValueAtTime(frequency * 1.04, now + duration);
+    if (typingSoundStyle === "droplet") oscillator.frequency.exponentialRampToValueAtTime(frequency * 0.72, now + duration);
+    gain.gain.setValueAtTime(0.0001, now);
+    gain.gain.exponentialRampToValueAtTime(
+      typingVolume * (typingSoundStyle === "chime" ? 0.08 : typingSoundStyle === "droplet" ? 0.1 : kind === "key" ? 0.12 : 0.16),
+      now + 0.003,
+    );
+    gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+    oscillator.connect(gain).connect(context.destination);
+    oscillator.start(now);
+    oscillator.stop(now + duration);
+  }
+
   function processSaveQueue(): Promise<void> {
     if (saveLoopRef.current) return saveLoopRef.current;
     const loop = (async () => {
@@ -155,6 +207,12 @@ function App() {
             path: request.file.path,
             content: request.content,
           });
+          if (activeFileRef.current?.path === request.file.path) {
+            const modifiedAt = Math.floor(Date.now() / 1000);
+            const updatedFile = { ...activeFileRef.current, modifiedAt };
+            activeFileRef.current = updatedFile;
+            setActiveFile((current) => current?.path === request.file.path ? updatedFile : current);
+          }
           if (
             activeFileRef.current?.path === request.file.path &&
             textRef.current === request.content
@@ -339,6 +397,11 @@ function App() {
   useEffect(() => {
     activeFileRef.current = activeFile;
   }, [activeFile]);
+  useEffect(() => {
+    localStorage.setItem("escritool.typingSounds", String(typingSounds));
+    localStorage.setItem("escritool.typingVolume", String(typingVolume));
+    localStorage.setItem("escritool.typingSoundStyle", typingSoundStyle);
+  }, [typingSounds, typingVolume, typingSoundStyle]);
   useEffect(
     () => () => {
       if (autosaveTimerRef.current !== null)
@@ -423,6 +486,11 @@ function App() {
         setEditorMode((mode) =>
           mode === "source" ? "live" : mode === "live" ? "preview" : "source",
         );
+        return;
+      }
+      if (event.metaKey && !event.shiftKey && event.key === ",") {
+        event.preventDefault();
+        setView("settings");
         return;
       }
       if (
@@ -513,6 +581,8 @@ function App() {
         days: 1,
       });
       setTodayWordsAdded(current[0]?.wordsAdded ?? 0);
+      setTodayWordsRemoved(current[0]?.wordsRemoved ?? 0);
+      setTodayNetWords(current[0]?.netWords ?? 0);
     } catch {
       /* The browser preview has no Tauri database. */
     }
@@ -670,7 +740,8 @@ function App() {
     setAiConfigured(true);
   }
 
-  function updateText(value: string) {
+  function updateText(value: string, soundKind?: TypingSoundKind | null) {
+    if (soundKind) playTypingSound(soundKind);
     commitTextChange(
       value,
       editorRef.current?.selectionStart ?? value.length,
@@ -736,6 +807,16 @@ function App() {
             escritool <span>·</span> {titlebarLabel}
           </div>
           <div className="titlebar-actions">
+            <button
+              className="icon-button has-tooltip"
+              data-tooltip={typingSounds ? "Disable typing sounds · ⌘," : "Enable typing sounds · ⌘,"}
+              title={typingSounds ? "Disable typing sounds · ⌘," : "Enable typing sounds · ⌘,"}
+              aria-label={typingSounds ? "Disable typing sounds" : "Enable typing sounds"}
+              aria-pressed={typingSounds}
+              onClick={() => setTypingSounds(!typingSounds)}
+            >
+              {typingSounds ? <Volume2 size={16} /> : <VolumeX size={16} />}
+            </button>
             <button
               className="icon-button has-tooltip"
               data-tooltip={
@@ -942,7 +1023,7 @@ function App() {
                   <span>{activeFile ? "MARKDOWN" : "WELCOME"}</span>&nbsp;
                   <span>
                     {activeFile
-                      ? "Last edited just now"
+                      ? formatLastEdited(activeFile.modifiedAt, language)
                       : "Open a workspace to begin"}
                   </span>
                 </div>
@@ -1031,13 +1112,26 @@ function App() {
                           .split(/\s+/u)[0] || "",
                       )
                     }
-                    onChange={(event) => updateText(event.target.value)}
+                    onChange={(event) => {
+                      const inputType = (event.nativeEvent as InputEvent).inputType;
+                      const soundKind =
+                        inputType === "insertLineBreak"
+                          ? "enter"
+                          : inputType.startsWith("delete")
+                            ? "backspace"
+                            : inputType === "insertText"
+                              ? event.target.value.endsWith(" ") && !text.endsWith(" ")
+                                ? "space"
+                                : "key"
+                              : null;
+                      updateText(event.target.value, soundKind);
+                    }}
                     style={{ fontSize }}
                   />
                 ) : editorMode === "live" ? (
                   <LiveMarkdownEditor
                     text={text}
-                    onChange={updateText}
+                    onChange={(value, soundKind) => updateText(value, soundKind)}
                     fontSize={fontSize}
                   />
                 ) : (
@@ -1052,8 +1146,12 @@ function App() {
                   className="daily-count"
                   onClick={() => setView("stats")}
                 >
-                  <Sparkles className="spark" size={12} /> {todayWordsAdded}{" "}
-                  words added today <span className="goal">/ 500</span>
+                  <Sparkles className="spark" size={12} />
+                  <span className="daily-metrics">
+                    <span className="daily-added">+{todayWordsAdded} added</span>
+                    <span className="daily-removed">−{todayWordsRemoved} removed</span>
+                    <span className="daily-net">{todayNetWords} net</span>
+                  </span>
                 </button>
                 <label className="language-select">
                   <select
@@ -1077,6 +1175,12 @@ function App() {
               setTheme={setTheme}
               fontSize={fontSize}
               setFontSize={setFontSize}
+              typingSounds={typingSounds}
+              setTypingSounds={setTypingSounds}
+              typingVolume={typingVolume}
+              setTypingVolume={setTypingVolume}
+              typingSoundStyle={typingSoundStyle}
+              setTypingSoundStyle={setTypingSoundStyle}
               language={language}
               setLanguage={setLanguage}
               aiConfigured={aiConfigured}
@@ -1100,29 +1204,23 @@ function App() {
   );
 }
 
+function formatLastEdited(timestamp: number, language: WritingLanguage) {
+  if (!timestamp) return "Last edited date unavailable";
+  const editedAt = new Date(timestamp * 1000);
+  const elapsedSeconds = Math.max(0, Math.floor((Date.now() - editedAt.getTime()) / 1000));
+  if (elapsedSeconds < 60) return "Edited just now";
+  if (elapsedSeconds < 3600) return `Edited ${Math.floor(elapsedSeconds / 60)}m ago`;
+  if (elapsedSeconds < 86400) return `Edited ${Math.floor(elapsedSeconds / 3600)}h ago`;
+  return `Edited ${editedAt.toLocaleDateString(language === "pt-PT" ? "pt-PT" : "en", { day: "numeric", month: "short", year: editedAt.getFullYear() === new Date().getFullYear() ? undefined : "numeric" })}`;
+}
+
 function wordChange(previous: string, next: string) {
-  let start = 0;
-  while (
-    start < previous.length &&
-    start < next.length &&
-    previous[start] === next[start]
-  )
-    start += 1;
-  let previousEnd = previous.length;
-  let nextEnd = next.length;
-  while (
-    previousEnd > start &&
-    nextEnd > start &&
-    previous[previousEnd - 1] === next[nextEnd - 1]
-  ) {
-    previousEnd -= 1;
-    nextEnd -= 1;
-  }
   const wordPattern = /[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu;
+  const previousWordCount = (previous.match(wordPattern) ?? []).length;
+  const nextWordCount = (next.match(wordPattern) ?? []).length;
   return {
-    wordsAdded: (next.slice(start, nextEnd).match(wordPattern) ?? []).length,
-    wordsRemoved: (previous.slice(start, previousEnd).match(wordPattern) ?? [])
-      .length,
+    wordsAdded: Math.max(0, nextWordCount - previousWordCount),
+    wordsRemoved: Math.max(0, previousWordCount - nextWordCount),
   };
 }
 
@@ -1321,7 +1419,7 @@ function LiveMarkdownEditor({
   fontSize,
 }: {
   text: string;
-  onChange: (value: string) => void;
+  onChange: (value: string, soundKind?: TypingSoundKind | null) => void;
   fontSize: number;
 }) {
   const editorRef = useRef<HTMLDivElement>(null);
@@ -1339,7 +1437,18 @@ function LiveMarkdownEditor({
       className="markdown-preview live-editor"
       contentEditable
       suppressContentEditableWarning
-      onInput={(event) => onChange(serializeLiveEditor(event.currentTarget))}
+      onInput={(event) => {
+        const inputType = (event.nativeEvent as InputEvent).inputType;
+        const soundKind =
+          inputType === "insertLineBreak"
+            ? "enter"
+            : inputType.startsWith("delete")
+              ? "backspace"
+              : inputType === "insertText"
+                ? "key"
+                : null;
+        onChange(serializeLiveEditor(event.currentTarget), soundKind);
+      }}
       style={{ fontSize }}
     />
   );
@@ -1433,6 +1542,12 @@ function Settings({
   setTheme,
   fontSize,
   setFontSize,
+  typingSounds,
+  setTypingSounds,
+  typingVolume,
+  setTypingVolume,
+  typingSoundStyle,
+  setTypingSoundStyle,
   language,
   setLanguage,
   aiConfigured,
@@ -1445,6 +1560,12 @@ function Settings({
   setTheme: (theme: Theme) => void;
   fontSize: number;
   setFontSize: (size: number) => void;
+  typingSounds: boolean;
+  setTypingSounds: (enabled: boolean) => void;
+  typingVolume: number;
+  setTypingVolume: (volume: number) => void;
+  typingSoundStyle: TypingSoundStyle;
+  setTypingSoundStyle: (style: TypingSoundStyle) => void;
   language: WritingLanguage;
   setLanguage: (language: WritingLanguage) => void;
   aiConfigured: boolean;
@@ -1460,6 +1581,12 @@ function Settings({
         setTheme={setTheme}
         fontSize={fontSize}
         setFontSize={setFontSize}
+        typingSounds={typingSounds}
+        setTypingSounds={setTypingSounds}
+        typingVolume={typingVolume}
+        setTypingVolume={setTypingVolume}
+        typingSoundStyle={typingSoundStyle}
+        setTypingSoundStyle={setTypingSoundStyle}
         language={language}
         setLanguage={setLanguage}
         onBack={onBack}
@@ -1479,6 +1606,12 @@ function SettingsBase({
   setTheme,
   fontSize,
   setFontSize,
+  typingSounds,
+  setTypingSounds,
+  typingVolume,
+  setTypingVolume,
+  typingSoundStyle,
+  setTypingSoundStyle,
   language,
   setLanguage,
   onBack,
@@ -1487,6 +1620,12 @@ function SettingsBase({
   setTheme: (theme: Theme) => void;
   fontSize: number;
   setFontSize: (size: number) => void;
+  typingSounds: boolean;
+  setTypingSounds: (enabled: boolean) => void;
+  typingVolume: number;
+  setTypingVolume: (volume: number) => void;
+  typingSoundStyle: TypingSoundStyle;
+  setTypingSoundStyle: (style: TypingSoundStyle) => void;
   language: WritingLanguage;
   setLanguage: (language: WritingLanguage) => void;
   onBack: () => void;
@@ -1573,6 +1712,50 @@ function SettingsBase({
             <span>words</span>
           </div>
         </SettingRow>
+        <SettingRow
+          label="Typing sounds"
+          hint="Subtle typewriter sounds while writing"
+        >
+          <button
+            className={`toggle ${typingSounds ? "enabled" : ""}`}
+            aria-label={typingSounds ? "Disable typing sounds" : "Enable typing sounds"}
+            aria-pressed={typingSounds}
+            onClick={() => setTypingSounds(!typingSounds)}
+          >
+            <i />
+          </button>
+        </SettingRow>
+        <SettingRow
+          label="Sound character"
+          hint="Choose the feel of the typing feedback"
+        >
+          <select
+            value={typingSoundStyle}
+            onChange={(event) => setTypingSoundStyle(event.target.value as TypingSoundStyle)}
+          >
+            <option value="typewriter">Typewriter</option>
+            <option value="chime">Chime</option>
+            <option value="droplet">Droplet</option>
+          </select>
+        </SettingRow>
+        {typingSounds && (
+          <SettingRow
+            label="Typing sound volume"
+            hint={`${Math.round(typingVolume * 100)}% volume`}
+          >
+            <div className="range-control">
+              <input
+                type="range"
+                min="0.05"
+                max="0.4"
+                step="0.01"
+                value={typingVolume}
+                onChange={(event) => setTypingVolume(Number(event.target.value))}
+              />
+              <span>{Math.round(typingVolume * 100)}%</span>
+            </div>
+          </SettingRow>
+        )}
       </div>
       <div className="settings-section">
         <h2>Dictionary</h2>

@@ -8,6 +8,7 @@ use std::fs;
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
 use tauri::Manager;
 
 #[derive(Debug, Serialize)]
@@ -17,6 +18,7 @@ struct WorkspaceFile {
     path: String,
     relative_path: String,
     is_directory: bool,
+    modified_at: u64,
 }
 
 #[derive(Debug, Serialize)]
@@ -531,6 +533,12 @@ fn collect_markdown_files(
                 path: path.to_string_lossy().into_owned(),
                 relative_path: relative,
                 is_directory: false,
+                modified_at: metadata
+                    .modified()
+                    .ok()
+                    .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+                    .map(|duration| duration.as_secs())
+                    .unwrap_or_default(),
             });
         }
     }
