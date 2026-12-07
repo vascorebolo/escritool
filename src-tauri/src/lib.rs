@@ -169,7 +169,7 @@ impl AiProvider for OpenAiProvider {
 }
 
 fn keychain_entry() -> Result<Entry, String> {
-    Entry::new("com.vascorebolo.lakhavu", "openai-api-key").map_err(|error| error.to_string())
+    Entry::new("com.vascorebolo.escritool", "openai-api-key").map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -247,7 +247,7 @@ fn open_database(app: &tauri::AppHandle) -> Result<Connection, String> {
         .map_err(|error| error.to_string())?;
     fs::create_dir_all(&data_dir).map_err(|error| error.to_string())?;
     let connection =
-        Connection::open(data_dir.join("lakhavu.sqlite")).map_err(|error| error.to_string())?;
+        Connection::open(data_dir.join("escritool.sqlite")).map_err(|error| error.to_string())?;
     connection
         .execute_batch(
             "CREATE TABLE IF NOT EXISTS edit_events (

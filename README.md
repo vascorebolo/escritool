@@ -1,6 +1,10 @@
-# Tauri + React + Typescript
+# escritool
 
-This template should help get you started developing with Tauri, React and Typescript in Vite.
+escritool is a focused writing environment built with Tauri, React and TypeScript.
+
+## Application identity
+
+The application bundle identifier is `com.vascorebolo.escritool`. Application data is stored in the `escritool.sqlite` database, and the OpenAI credential uses the `com.vascorebolo.escritool` macOS Keychain service.
 
 ## Recommended IDE Setup
 

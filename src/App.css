@@ -987,7 +987,7 @@ input[type="range"] {
   right: 28px;
   top: 118px;
   width: 300px;
-  max-height: 430px;
+  max-height: 830px;
   overflow-y: auto;
   background: var(--surface);
   border: 1px solid var(--line);
@@ -1179,4 +1179,48 @@ input[type="range"] {
 }
 .search-bar button:disabled {
   opacity: 0.4;
+}
+.synonym-help {
+  position: relative;
+  width: 17px;
+  height: 17px;
+  margin-left: auto;
+  padding: 0 !important;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  color: var(--muted) !important;
+  font: 500 10px Georgia, serif !important;
+  text-align: center;
+}
+.synonym-help:hover,
+.synonym-help:focus-visible {
+  border-color: var(--accent);
+  color: var(--accent) !important;
+  outline: 0;
+}
+.synonym-help::after {
+  position: absolute;
+  z-index: 6;
+  top: calc(100% + 7px);
+  right: -5px;
+  width: max-content;
+  max-width: 220px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  box-shadow: 0 5px 16px #00000014;
+  color: var(--muted);
+  content: attr(data-tooltip);
+  font: 10px "DM Sans", sans-serif;
+  line-height: 1.35;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-2px);
+  transition: opacity 0.15s, transform 0.15s;
+}
+.synonym-help:hover::after,
+.synonym-help:focus-visible::after {
+  opacity: 1;
+  transform: translateY(0);
 }
