@@ -4,6 +4,8 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
   ArrowUpRight,
+  AlignJustify,
+  AlignLeft,
   BarChart3,
   BookOpen,
   ChevronLeft,
@@ -34,6 +36,7 @@ type EditorMode = "source" | "live" | "preview";
 type WritingLanguage = "en" | "pt-PT";
 type TypingSoundKind = "key" | "space" | "enter" | "backspace";
 type TypingSoundStyle = "typewriter" | "chime" | "droplet";
+type TextAlignment = "left" | "justify";
 
 const initialText = "";
 
@@ -85,6 +88,7 @@ function App() {
   const [historyIndex, setHistoryIndex] = useState(0);
   const [fontSize, setFontSize] = useState(18);
   const [editorMode, setEditorMode] = useState<EditorMode>("source");
+  const [textAlignment, setTextAlignment] = useState<TextAlignment>(() => localStorage.getItem("escritool.textAlignment") === "left" ? "left" : "justify");
   const [typingSounds, setTypingSounds] = useState(() => localStorage.getItem("escritool.typingSounds") === "true");
   const [typingVolume, setTypingVolume] = useState(() => Number(localStorage.getItem("escritool.typingVolume")) || 0.18);
   const [typingSoundStyle, setTypingSoundStyle] = useState<TypingSoundStyle>(() => localStorage.getItem("escritool.typingSoundStyle") === "chime" ? "chime" : "typewriter");
@@ -401,7 +405,8 @@ function App() {
     localStorage.setItem("escritool.typingSounds", String(typingSounds));
     localStorage.setItem("escritool.typingVolume", String(typingVolume));
     localStorage.setItem("escritool.typingSoundStyle", typingSoundStyle);
-  }, [typingSounds, typingVolume, typingSoundStyle]);
+    localStorage.setItem("escritool.textAlignment", textAlignment);
+  }, [typingSounds, typingVolume, typingSoundStyle, textAlignment]);
   useEffect(
     () => () => {
       if (autosaveTimerRef.current !== null)
@@ -976,6 +981,16 @@ function App() {
                 >
                   <BookOpen size={14} />
                 </button>
+                <button
+                  className="toolbar-button has-tooltip alignment-button"
+                  data-tooltip={textAlignment === "left" ? "Justify text" : "Align text left"}
+                  title={textAlignment === "left" ? "Justify text" : "Align text left"}
+                  aria-label={textAlignment === "left" ? "Justify text" : "Align text left"}
+                  aria-pressed={textAlignment === "justify"}
+                  onClick={() => setTextAlignment(textAlignment === "left" ? "justify" : "left")}
+                >
+                  {textAlignment === "left" ? <AlignJustify size={15} /> : <AlignLeft size={15} />}
+                </button>
                 <div className="mode-switch">
                   <button
                     className={editorMode === "source" ? "selected" : ""}
@@ -1126,16 +1141,17 @@ function App() {
                               : null;
                       updateText(event.target.value, soundKind);
                     }}
-                    style={{ fontSize }}
+                    style={{ fontSize, textAlign: textAlignment }}
                   />
                 ) : editorMode === "live" ? (
                   <LiveMarkdownEditor
                     text={text}
                     onChange={(value, soundKind) => updateText(value, soundKind)}
                     fontSize={fontSize}
+                    textAlignment={textAlignment}
                   />
                 ) : (
-                  <MarkdownPreview text={text} />
+                  <MarkdownPreview text={text} textAlignment={textAlignment} />
                 )}
               </section>
               <footer className="statusbar">
@@ -1369,10 +1385,10 @@ function renderInline(text: string): ReactNode[] {
   });
 }
 
-function MarkdownPreview({ text }: { text: string }) {
+function MarkdownPreview({ text, textAlignment }: { text: string; textAlignment: TextAlignment }) {
   const blocks = text.split(/\n{2,}/u);
   return (
-    <article className="markdown-preview">
+    <article className="markdown-preview" style={{ textAlign: textAlignment }}>
       {blocks.map((block, index) => {
         const lines = block.split("\n");
         const first = lines[0];
@@ -1417,10 +1433,12 @@ function LiveMarkdownEditor({
   text,
   onChange,
   fontSize,
+  textAlignment,
 }: {
   text: string;
   onChange: (value: string, soundKind?: TypingSoundKind | null) => void;
   fontSize: number;
+  textAlignment: TextAlignment;
 }) {
   const editorRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -1435,6 +1453,7 @@ function LiveMarkdownEditor({
     <div
       ref={editorRef}
       className="markdown-preview live-editor"
+      style={{ fontSize, textAlign: textAlignment }}
       contentEditable
       suppressContentEditableWarning
       onInput={(event) => {
@@ -1449,7 +1468,6 @@ function LiveMarkdownEditor({
                 : null;
         onChange(serializeLiveEditor(event.currentTarget), soundKind);
       }}
-      style={{ fontSize }}
     />
   );
 }
