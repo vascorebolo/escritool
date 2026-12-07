@@ -2,6 +2,28 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import {
+  ArrowUpRight,
+  BarChart3,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  CornerDownLeft,
+  Ellipsis,
+  FileText,
+  FolderOpen,
+  Info,
+  Maximize2,
+  Moon,
+  Plus,
+  Redo2,
+  Search,
+  Settings as SettingsIcon,
+  Sparkles,
+  Sun,
+  Undo2,
+  X,
+} from "lucide-react";
 import "./App.css";
 
 type View = "editor" | "stats" | "settings";
@@ -11,14 +33,42 @@ type WritingLanguage = "en" | "pt-PT";
 
 const initialText = "";
 
-type WorkspaceFile = { name: string; path: string; relativePath: string; isDirectory: boolean };
-type DailyStats = { localDate: string; wordsAdded: number; wordsRemoved: number; netWords: number };
-type SynonymSuggestion = { replacement: string; explanation: string; register?: string };
-type AiPreferences = { provider: "openai" | "ollama"; model: string; suggestionCount: number; tone: string };
+type WorkspaceFile = {
+  name: string;
+  path: string;
+  relativePath: string;
+  isDirectory: boolean;
+};
+type DailyStats = {
+  localDate: string;
+  wordsAdded: number;
+  wordsRemoved: number;
+  netWords: number;
+};
+type SynonymSuggestion = {
+  replacement: string;
+  explanation: string;
+  register?: string;
+};
+type AiPreferences = {
+  provider: "openai" | "ollama";
+  model: string;
+  suggestionCount: number;
+  tone: string;
+};
+type HistoryEntry = {
+  start: number;
+  deleted: string;
+  inserted: string;
+  beforeSelectionStart: number;
+  beforeSelectionEnd: number;
+  afterSelectionStart: number;
+  afterSelectionEnd: number;
+};
 
-function Icon({ children, className = "" }: { children: string; className?: string }) {
-  return <span className={`icon ${className}`} aria-hidden="true">{children}</span>;
-}
+const MAX_HISTORY_ENTRIES = 300;
+const AUTOSAVE_IDLE_MS = 1200;
+const AUTOSAVE_MAX_MS = 120000;
 
 function App() {
   const [view, setView] = useState<View>("editor");
@@ -27,6 +77,7 @@ function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [text, setText] = useState(initialText);
   const [saved, setSaved] = useState(true);
+  const [historyIndex, setHistoryIndex] = useState(0);
   const [fontSize, setFontSize] = useState(18);
   const [editorMode, setEditorMode] = useState<EditorMode>("source");
   const [workspacePath, setWorkspacePath] = useState("");
@@ -34,12 +85,14 @@ function App() {
   const [activeFile, setActiveFile] = useState<WorkspaceFile | null>(null);
   const [fileError, setFileError] = useState("");
   const [todayWordsAdded, setTodayWordsAdded] = useState(0);
-  const [language, setLanguage] = useState<WritingLanguage>("en");
+  const [language, setLanguage] = useState<WritingLanguage>("pt-PT");
   const [selectedWord, setSelectedWord] = useState("");
   const [dictionaryPath, setDictionaryPath] = useState("");
   const [dictionaryResult, setDictionaryResult] = useState("");
   const [dictionaryBusy, setDictionaryBusy] = useState(false);
-  const [synonymSuggestions, setSynonymSuggestions] = useState<SynonymSuggestion[]>([]);
+  const [synonymSuggestions, setSynonymSuggestions] = useState<
+    SynonymSuggestion[]
+  >([]);
   const [synonymBusy, setSynonymBusy] = useState(false);
   const [synonymError, setSynonymError] = useState("");
   const [searchOpen, setSearchOpen] = useState(false);
@@ -47,9 +100,28 @@ function App() {
   const [searchIndex, setSearchIndex] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const textRef = useRef(initialText);
+  const activeFileRef = useRef<WorkspaceFile | null>(null);
+  const historyRef = useRef<HistoryEntry[]>([]);
+  const historyIndexRef = useRef(0);
+  const autosaveTimerRef = useRef<number | null>(null);
+  const autosaveMaxTimerRef = useRef<number | null>(null);
+  const pendingSaveRef = useRef<{
+    file: WorkspaceFile;
+    content: string;
+  } | null>(null);
+  const saveLoopRef = useRef<Promise<void> | null>(null);
   const [aiConfigured, setAiConfigured] = useState(false);
-  const [aiPreferences, setAiPreferences] = useState<AiPreferences>({ provider: "openai", model: "gpt-4o-mini", suggestionCount: 6, tone: "literary" });
-  const words = useMemo(() => text.trim() ? text.trim().split(/\s+/u).length : 0, [text]);
+  const [aiPreferences, setAiPreferences] = useState<AiPreferences>({
+    provider: "openai",
+    model: "gpt-4o-mini",
+    suggestionCount: 6,
+    tone: "literary",
+  });
+  const words = useMemo(
+    () => (text.trim() ? text.trim().split(/\s+/u).length : 0),
+    [text],
+  );
   const searchMatches = useMemo(() => {
     if (!searchQuery) return [];
     const matches: number[] = [];
@@ -62,20 +134,244 @@ function App() {
     }
     return matches;
   }, [text, searchQuery]);
-  const documentTitle = activeFile?.name.replace(/\.md$/i, "") || (workspacePath ? workspacePath.split("/").pop() : "Writing");
-  const titlebarLabel = view === "editor" ? documentTitle : view === "stats" ? "Writing" : "Preferences";
+  const documentTitle =
+    activeFile?.name.replace(/\.md$/i, "") ||
+    (workspacePath ? workspacePath.split("/").pop() : "Writing");
+  const titlebarLabel =
+    view === "editor"
+      ? documentTitle
+      : view === "stats"
+        ? "Writing"
+        : "Preferences";
 
-  useEffect(() => { document.documentElement.dataset.theme = theme; }, [theme]);
-  useEffect(() => { void refreshTodayStats(); }, [view]);
-  useEffect(() => { void invoke<boolean>("has_openai_api_key").then(setAiConfigured).catch(() => undefined); }, []);
-  useEffect(() => { void invoke<AiPreferences>("get_ai_preferences").then(setAiPreferences).catch(() => undefined); }, []);
+  function processSaveQueue(): Promise<void> {
+    if (saveLoopRef.current) return saveLoopRef.current;
+    const loop = (async () => {
+      while (pendingSaveRef.current) {
+        const request = pendingSaveRef.current;
+        pendingSaveRef.current = null;
+        try {
+          await invoke("write_text_file", {
+            path: request.file.path,
+            content: request.content,
+          });
+          if (
+            activeFileRef.current?.path === request.file.path &&
+            textRef.current === request.content
+          )
+            setSaved(true);
+        } catch (error) {
+          setFileError(String(error));
+        }
+      }
+    })().finally(() => {
+      saveLoopRef.current = null;
+      if (pendingSaveRef.current) void processSaveQueue();
+    });
+    saveLoopRef.current = loop;
+    return loop;
+  }
+
+  function requestSave(file: WorkspaceFile | null, content: string) {
+    if (!file) return Promise.resolve();
+    if (autosaveMaxTimerRef.current !== null) {
+      window.clearTimeout(autosaveMaxTimerRef.current);
+      autosaveMaxTimerRef.current = null;
+    }
+    pendingSaveRef.current = { file, content };
+    setSaved(false);
+    return processSaveQueue();
+  }
+
+  function scheduleAutosave(content: string, file: WorkspaceFile | null) {
+    if (!file) return;
+    if (autosaveTimerRef.current !== null)
+      window.clearTimeout(autosaveTimerRef.current);
+    autosaveTimerRef.current = window.setTimeout(() => {
+      autosaveTimerRef.current = null;
+      void requestSave(file, content);
+    }, AUTOSAVE_IDLE_MS);
+    if (autosaveMaxTimerRef.current === null) {
+      autosaveMaxTimerRef.current = window.setTimeout(() => {
+        autosaveMaxTimerRef.current = null;
+        void requestSave(file, textRef.current);
+      }, AUTOSAVE_MAX_MS);
+    }
+  }
+
+  function pushHistory(
+    previous: string,
+    value: string,
+    beforeSelectionStart: number,
+    beforeSelectionEnd: number,
+    afterSelectionStart: number,
+    afterSelectionEnd: number,
+  ) {
+    let start = 0;
+    while (
+      start < previous.length &&
+      start < value.length &&
+      previous[start] === value[start]
+    )
+      start += 1;
+    let previousEnd = previous.length;
+    let valueEnd = value.length;
+    while (
+      previousEnd > start &&
+      valueEnd > start &&
+      previous[previousEnd - 1] === value[valueEnd - 1]
+    ) {
+      previousEnd -= 1;
+      valueEnd -= 1;
+    }
+    const nextEntry = {
+      start,
+      deleted: previous.slice(start, previousEnd),
+      inserted: value.slice(start, valueEnd),
+      beforeSelectionStart,
+      beforeSelectionEnd,
+      afterSelectionStart,
+      afterSelectionEnd,
+    };
+    const entries = historyRef.current.slice(0, historyIndexRef.current);
+    entries.push(nextEntry);
+    const trimmed =
+      entries.length > MAX_HISTORY_ENTRIES
+        ? entries.slice(-MAX_HISTORY_ENTRIES)
+        : entries;
+    const nextIndex = trimmed.length;
+    historyRef.current = trimmed;
+    historyIndexRef.current = nextIndex;
+    setHistoryIndex(nextIndex);
+  }
+
+  function commitTextChange(
+    value: string,
+    selectionStart = value.length,
+    selectionEnd = selectionStart,
+    addHistory = true,
+    beforeSelectionStart = selectionStart,
+    beforeSelectionEnd = selectionEnd,
+  ) {
+    const previous = textRef.current;
+    if (value === previous) return;
+    const change = wordChange(previous, value);
+    textRef.current = value;
+    setText(value);
+    setSaved(false);
+    if (addHistory)
+      pushHistory(
+        previous,
+        value,
+        beforeSelectionStart,
+        beforeSelectionEnd,
+        selectionStart,
+        selectionEnd,
+      );
+    if (
+      activeFileRef.current &&
+      (change.wordsAdded > 0 || change.wordsRemoved > 0)
+    ) {
+      void invoke("record_edit", {
+        documentPath: activeFileRef.current.path,
+        wordsAdded: change.wordsAdded,
+        wordsRemoved: change.wordsRemoved,
+        operationType:
+          change.wordsAdded && change.wordsRemoved
+            ? "replace"
+            : change.wordsAdded
+              ? "insert"
+              : "delete",
+      }).then(refreshTodayStats);
+    }
+    scheduleAutosave(value, activeFileRef.current);
+  }
+
+  function undo() {
+    if (historyIndexRef.current <= 0) return;
+    const nextIndex = historyIndexRef.current - 1;
+    const entry = historyRef.current[nextIndex];
+    const current = textRef.current;
+    const value = `${current.slice(0, entry.start)}${entry.deleted}${current.slice(entry.start + entry.inserted.length)}`;
+    historyIndexRef.current = nextIndex;
+    setHistoryIndex(nextIndex);
+    commitTextChange(
+      value,
+      entry.beforeSelectionStart,
+      entry.beforeSelectionEnd,
+      false,
+    );
+    window.requestAnimationFrame(() => {
+      editorRef.current?.focus();
+      editorRef.current?.setSelectionRange(
+        entry.beforeSelectionStart,
+        entry.beforeSelectionEnd,
+      );
+    });
+  }
+
+  function redo() {
+    if (historyIndexRef.current >= historyRef.current.length) return;
+    const nextIndex = historyIndexRef.current + 1;
+    const entry = historyRef.current[nextIndex];
+    const current = textRef.current;
+    const value = `${current.slice(0, entry.start)}${entry.inserted}${current.slice(entry.start + entry.deleted.length)}`;
+    historyIndexRef.current = nextIndex;
+    setHistoryIndex(nextIndex);
+    commitTextChange(
+      value,
+      entry.afterSelectionStart,
+      entry.afterSelectionEnd,
+      false,
+    );
+    window.requestAnimationFrame(() => {
+      editorRef.current?.focus();
+      editorRef.current?.setSelectionRange(
+        entry.afterSelectionStart,
+        entry.afterSelectionEnd,
+      );
+    });
+  }
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+  }, [theme]);
+  useEffect(() => {
+    activeFileRef.current = activeFile;
+  }, [activeFile]);
+  useEffect(
+    () => () => {
+      if (autosaveTimerRef.current !== null)
+        window.clearTimeout(autosaveTimerRef.current);
+      if (autosaveMaxTimerRef.current !== null)
+        window.clearTimeout(autosaveMaxTimerRef.current);
+      void requestSave(activeFileRef.current, textRef.current);
+    },
+    [],
+  );
+  useEffect(() => {
+    void refreshTodayStats();
+  }, [view]);
+  useEffect(() => {
+    void invoke<boolean>("has_openai_api_key")
+      .then(setAiConfigured)
+      .catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    void invoke<AiPreferences>("get_ai_preferences")
+      .then(setAiPreferences)
+      .catch(() => undefined);
+  }, []);
   useEffect(() => {
     document.title = `escritool · ${titlebarLabel}`;
-    getCurrentWindow().setTitle(`escritool · ${titlebarLabel}`).catch(() => undefined);
+    getCurrentWindow()
+      .setTitle(`escritool · ${titlebarLabel}`)
+      .catch(() => undefined);
   }, [titlebarLabel]);
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
-      const synonymsOpen = synonymBusy || synonymError || synonymSuggestions.length > 0;
+      const synonymsOpen =
+        synonymBusy || synonymError || synonymSuggestions.length > 0;
       if (synonymsOpen && event.key === "Escape") {
         event.preventDefault();
         setSynonymBusy(false);
@@ -88,7 +384,12 @@ function App() {
         setSearchOpen(false);
         return;
       }
-      if (!event.metaKey && !event.ctrlKey && synonymSuggestions.length > 0 && /^[1-9]$/u.test(event.key)) {
+      if (
+        !event.metaKey &&
+        !event.ctrlKey &&
+        synonymSuggestions.length > 0 &&
+        /^[1-9]$/u.test(event.key)
+      ) {
         const suggestion = synonymSuggestions[Number(event.key) - 1];
         if (suggestion) {
           event.preventDefault();
@@ -106,32 +407,78 @@ function App() {
         setFocus(false);
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === "f") {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "z") {
+        event.preventDefault();
+        if (event.shiftKey) redo();
+        else undo();
+        return;
+      }
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "y") {
+        event.preventDefault();
+        redo();
+        return;
+      }
+      if (event.metaKey && !event.shiftKey && event.key.toLowerCase() === "e") {
+        event.preventDefault();
+        setEditorMode((mode) =>
+          mode === "source" ? "live" : mode === "live" ? "preview" : "source",
+        );
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "f"
+      ) {
         event.preventDefault();
         setSearchOpen(true);
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "f") {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === "f"
+      ) {
         event.preventDefault();
         setFocus(true);
         return;
       }
       if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "p") {
         event.preventDefault();
-        setEditorMode((mode) => mode === "source" ? "live" : "source");
+        setEditorMode((mode) => (mode === "source" ? "live" : "source"));
       }
-      if (event.metaKey && !event.shiftKey && event.key.toLowerCase() === "d" && selectedWord) {
+      if (
+        event.metaKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "d" &&
+        selectedWord
+      ) {
         event.preventDefault();
         void lookupSelectedWord();
       }
-      if (event.metaKey && !event.shiftKey && event.key.toLowerCase() === "l" && selectedWord) {
+      if (
+        event.metaKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === "l" &&
+        selectedWord
+      ) {
         event.preventDefault();
         void requestSynonyms();
       }
     }
     window.addEventListener("keydown", handleShortcut);
     return () => window.removeEventListener("keydown", handleShortcut);
-  }, [selectedWord, language, dictionaryPath, dictionaryResult, focus, searchOpen, synonymBusy, synonymError, synonymSuggestions]);
+  }, [
+    selectedWord,
+    language,
+    dictionaryPath,
+    dictionaryResult,
+    focus,
+    searchOpen,
+    synonymBusy,
+    synonymError,
+    synonymSuggestions,
+  ]);
   useEffect(() => {
     if (searchOpen) window.setTimeout(() => searchInputRef.current?.focus(), 0);
   }, [searchOpen]);
@@ -141,47 +488,79 @@ function App() {
       if (selection) setSelectedWord(selection.split(/\s+/u)[0] ?? "");
     }
     document.addEventListener("selectionchange", handleSelection);
-    return () => document.removeEventListener("selectionchange", handleSelection);
+    return () =>
+      document.removeEventListener("selectionchange", handleSelection);
   }, []);
   async function openWorkspace() {
     setFileError("");
     try {
       const selected = await invoke<string | null>("pick_workspace");
       if (!selected) return;
-      const workspaceFiles = await invoke<WorkspaceFile[]>("list_workspace", { path: selected });
+      const workspaceFiles = await invoke<WorkspaceFile[]>("list_workspace", {
+        path: selected,
+      });
       setWorkspacePath(selected);
       setFiles(workspaceFiles);
       if (workspaceFiles[0]) await openFile(workspaceFiles[0]);
-    } catch (error) { setFileError(String(error)); }
+    } catch (error) {
+      setFileError(String(error));
+    }
   }
 
   async function refreshTodayStats() {
     try {
-      const current = await invoke<DailyStats[]>("get_writing_stats", { days: 1 });
+      const current = await invoke<DailyStats[]>("get_writing_stats", {
+        days: 1,
+      });
       setTodayWordsAdded(current[0]?.wordsAdded ?? 0);
-    } catch { /* The browser preview has no Tauri database. */ }
+    } catch {
+      /* The browser preview has no Tauri database. */
+    }
   }
 
   async function openFile(file: WorkspaceFile) {
     try {
-      const content = await invoke<string>("read_text_file", { path: file.path });
+      await requestSave(activeFileRef.current, textRef.current);
+      const content = await invoke<string>("read_text_file", {
+        path: file.path,
+      });
       setActiveFile(file);
+      activeFileRef.current = file;
+      textRef.current = content;
       setText(content);
       setSaved(true);
+      historyRef.current = [];
+      historyIndexRef.current = 0;
+      setHistoryIndex(0);
       setView("editor");
-    } catch (error) { setFileError(String(error)); }
+    } catch (error) {
+      setFileError(String(error));
+    }
   }
 
   async function lookupSelectedWord() {
     if (!selectedWord) return;
     setDictionaryBusy(true);
     try {
-      const lookupWord = selectedWord.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
-      let result = await invoke<string | null>("lookup_bundled_dictionary", { language, word: lookupWord });
-      if (!result && dictionaryPath) result = await invoke<string | null>("lookup_dictionary", { path: dictionaryPath, word: selectedWord });
+      const lookupWord = selectedWord.replace(
+        /^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu,
+        "",
+      );
+      let result = await invoke<string | null>("lookup_bundled_dictionary", {
+        language,
+        word: lookupWord,
+      });
+      if (!result && dictionaryPath)
+        result = await invoke<string | null>("lookup_dictionary", {
+          path: dictionaryPath,
+          word: selectedWord,
+        });
       setDictionaryResult(result || "No definition found in this dictionary.");
-    } catch (error) { setDictionaryResult(String(error)); }
-    finally { setDictionaryBusy(false); }
+    } catch (error) {
+      setDictionaryResult(String(error));
+    } finally {
+      setDictionaryBusy(false);
+    }
   }
 
   async function chooseCustomDictionary() {
@@ -193,18 +572,35 @@ function App() {
     const word = selectedWord.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, "");
     if (!word) return;
     const url = `https://dicionario.priberam.org/${encodeURIComponent(word)}`;
-    try { await openUrl(url); } catch { window.open(url, "_blank", "noopener,noreferrer"); }
+    try {
+      await openUrl(url);
+    } catch {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
   }
 
   async function requestSynonyms() {
-    setSynonymBusy(true); setSynonymError(""); setSynonymSuggestions([]);
+    setSynonymBusy(true);
+    setSynonymError("");
+    setSynonymSuggestions([]);
     try {
       const start = text.indexOf(selectedWord);
-      const context = start >= 0 ? text.slice(Math.max(0, start - 180), Math.min(text.length, start + selectedWord.length + 180)) : text.slice(0, 360);
-      const result = await invoke<SynonymSuggestion[]>("suggest_synonyms", { request: { selection: selectedWord, context, language } });
+      const context =
+        start >= 0
+          ? text.slice(
+              Math.max(0, start - 180),
+              Math.min(text.length, start + selectedWord.length + 180),
+            )
+          : text.slice(0, 360);
+      const result = await invoke<SynonymSuggestion[]>("suggest_synonyms", {
+        request: { selection: selectedWord, context, language },
+      });
       setSynonymSuggestions(result);
-    } catch (error) { setSynonymError(String(error)); }
-    finally { setSynonymBusy(false); }
+    } catch (error) {
+      setSynonymError(String(error));
+    } finally {
+      setSynonymBusy(false);
+    }
   }
 
   function findNext() {
@@ -216,7 +612,13 @@ function App() {
       if (!editor) return;
       const maxScroll = Math.max(0, editor.scrollHeight - editor.clientHeight);
       const documentPosition = text.length ? start / text.length : 0;
-      editor.scrollTop = Math.max(0, Math.min(maxScroll, documentPosition * editor.scrollHeight - editor.clientHeight * 0.45));
+      editor.scrollTop = Math.max(
+        0,
+        Math.min(
+          maxScroll,
+          documentPosition * editor.scrollHeight - editor.clientHeight * 0.45,
+        ),
+      );
     };
     editor?.focus();
     editor?.setSelectionRange(start, start + searchQuery.length);
@@ -233,70 +635,518 @@ function App() {
       const editor = editorRef.current;
       const selectionStart = editor?.selectionStart ?? -1;
       const selectionEnd = editor?.selectionEnd ?? -1;
-      const selectedText = selectionStart >= 0 ? text.slice(selectionStart, selectionEnd) : "";
+      const selectedText =
+        selectionStart >= 0 ? text.slice(selectionStart, selectionEnd) : "";
       const hasMatchingSelection = selectedText.trim() === selectedWord;
-      const start = hasMatchingSelection ? selectionStart : text.indexOf(selectedWord);
-      const end = hasMatchingSelection ? selectionEnd : start + selectedWord.length;
+      const start = hasMatchingSelection
+        ? selectionStart
+        : text.indexOf(selectedWord);
+      const end = hasMatchingSelection
+        ? selectionEnd
+        : start + selectedWord.length;
       if (start >= 0) {
-        updateText(`${text.slice(0, start)}${replacement}${text.slice(end)}`);
+        commitTextChange(
+          `${text.slice(0, start)}${replacement}${text.slice(end)}`,
+          start + replacement.length,
+          start + replacement.length,
+          true,
+          start,
+          end,
+        );
         window.requestAnimationFrame(() => {
           editorRef.current?.focus();
-          editorRef.current?.setSelectionRange(start + replacement.length, start + replacement.length);
+          editorRef.current?.setSelectionRange(
+            start + replacement.length,
+            start + replacement.length,
+          );
         });
       }
     }
     setSynonymSuggestions([]);
   }
 
-  async function saveAiKey(apiKey: string) { await invoke("save_openai_api_key", { apiKey }); setAiConfigured(true); }
+  async function saveAiKey(apiKey: string) {
+    await invoke("save_openai_api_key", { apiKey });
+    setAiConfigured(true);
+  }
 
   function updateText(value: string) {
-    const change = wordChange(text, value);
-    setText(value); setSaved(false);
-    if (activeFile && (change.wordsAdded > 0 || change.wordsRemoved > 0)) {
-      void invoke("record_edit", { documentPath: activeFile.path, wordsAdded: change.wordsAdded, wordsRemoved: change.wordsRemoved, operationType: change.wordsAdded && change.wordsRemoved ? "replace" : change.wordsAdded ? "insert" : "delete" }).then(refreshTodayStats);
-    }
-    window.setTimeout(async () => {
-      if (activeFile) {
-        try { await invoke("write_text_file", { path: activeFile.path, content: value }); setSaved(true); }
-        catch (error) { setFileError(String(error)); }
-      }
-    }, 700);
+    commitTextChange(
+      value,
+      editorRef.current?.selectionStart ?? value.length,
+      editorRef.current?.selectionEnd ?? value.length,
+    );
   }
   const showChrome = !focus;
 
-  return <div className={`app-shell ${focus ? "is-focus" : ""}`}>
-    {(synonymBusy || synonymError || synonymSuggestions.length > 0) && <div className="synonym-popover"><div className="synonym-heading"><strong>Literary alternatives</strong><button className="synonym-help" data-tooltip={`Shortcuts: 1–${synonymSuggestions.length || 5} to choose · Esc to close`} aria-label={`Keyboard shortcuts: numbers 1 to ${synonymSuggestions.length || 5} choose a synonym, Escape closes the panel`}>i</button><button onClick={() => { setSynonymBusy(false); setSynonymSuggestions([]); setSynonymError(""); }} aria-label="Close synonyms">×</button></div>{synonymBusy && <p className="synonym-status">Finding alternatives for “{selectedWord}”…</p>}{synonymError && <p className="synonym-error">{synonymError}</p>}{synonymSuggestions.map((suggestion, index) => <button className="synonym-option" key={suggestion.replacement} onClick={() => applySynonym(suggestion.replacement)}><strong><span className="synonym-index">{index + 1}</span>{suggestion.replacement}</strong><span>{suggestion.explanation}</span>{suggestion.register && <small>{suggestion.register}</small>}</button>)}</div>}
-    {showChrome && <header className="titlebar"><div className="traffic-lights"><i /><i /><i /></div><div className="app-title">escritool <span>·</span> {titlebarLabel}</div><div className="titlebar-actions"><button className="icon-button" aria-label="Toggle theme" onClick={() => setTheme(theme === "light" ? "dark" : "light")}><Icon>{theme === "light" ? "☼" : "☾"}</Icon></button><button className="icon-button" aria-label="Focus mode" onClick={() => setFocus(true)}><Icon>⌗</Icon></button></div></header>}
-    <div className="workspace">
-      {showChrome && sidebarOpen && <aside className="sidebar"><div className="sidebar-top"><button className="workspace-label workspace-button" onClick={openWorkspace}><span className="workspace-dot" /> {workspacePath ? workspacePath.split("/").pop() : "Open workspace"}</button><button className="icon-button subtle" aria-label="More workspace options">•••</button></div><div className="sidebar-section-heading"><span>NOTES</span><button className="icon-button subtle" aria-label="Open workspace" onClick={openWorkspace}>＋</button></div><nav className="file-tree" aria-label="Workspace files">{files.length === 0 ? <button className="empty-files" onClick={openWorkspace}>Choose a folder to begin</button> : files.map((file) => <button key={file.path} className={`file-item ${activeFile?.path === file.path ? "active" : ""}`} onClick={() => openFile(file)}><Icon>—</Icon><span>{file.relativePath.replace(/\.md$/i, "")}</span><small>.md</small></button>)}</nav>{fileError && <p className="file-error">{fileError}</p>}<div className="sidebar-bottom"><button className={`nav-item ${view === "stats" ? "active" : ""}`} onClick={() => setView("stats")}><Icon>◔</Icon><span>Writing</span></button><button className={`nav-item ${view === "settings" ? "active" : ""}`} onClick={() => setView("settings")}><Icon>⚙</Icon><span>Preferences</span></button></div></aside>}
-      <main className="main-area">
-        {view === "editor" && <><div className="editor-toolbar"><button className="icon-button subtle" onClick={() => setSidebarOpen(!sidebarOpen)} aria-label="Toggle sidebar">{sidebarOpen ? "‹" : "›"}</button><div className="breadcrumb"><span>{activeFile?.relativePath.split("/").slice(0, -1).join(" / ") || "Drafts"}</span><b>/</b><strong>{activeFile?.name.replace(/\.md$/i, "") || "No document selected"}</strong></div><div className="toolbar-spacer" /><button className="dictionary-button" disabled={!selectedWord || dictionaryBusy} onClick={lookupSelectedWord}>⌕ {dictionaryBusy ? "Looking up…" : "Define"}</button><div className="mode-switch"><button className={editorMode === "source" ? "selected" : ""} onClick={() => setEditorMode("source")}>Source</button><button className={editorMode === "live" ? "selected" : ""} onClick={() => setEditorMode("live")}>Live</button><button className={editorMode === "preview" ? "selected" : ""} onClick={() => setEditorMode("preview")}>Preview</button></div><span className="save-state"><span className={`save-dot ${saved ? "saved" : "saving"}`} />{saved ? "Saved" : "Saving…"}</span><button className="toolbar-button" onClick={() => setFocus(true)}>Focus <kbd>⌘ ⇧ F</kbd></button><button className="icon-button subtle" aria-label="More document options">•••</button></div><section className="editor-wrap"><div className="editor-meta"><span>{activeFile ? "MARKDOWN" : "WELCOME"}</span>&nbsp;<span>{activeFile ? "Last edited just now" : "Open a workspace to begin"}</span></div>{searchOpen && <div className="search-bar"><span className="search-icon">⌕</span><input ref={searchInputRef} value={searchQuery} onChange={(event) => { setSearchQuery(event.target.value); setSearchIndex(0); }} onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); findNext(); } }} placeholder="Search in file…" aria-label="Search in opened file" /><span className="search-count">{searchQuery ? `${searchMatches.length ? (searchIndex % searchMatches.length) + 1 : 0} / ${searchMatches.length}` : ""}</span><button onClick={findNext} disabled={!searchMatches.length} aria-label="Find next">↵</button><button onClick={() => setSearchOpen(false)} aria-label="Close search">×</button></div>}{dictionaryResult && <div className="dictionary-popover"><strong>{selectedWord}</strong><div className="dictionary-definition" dangerouslySetInnerHTML={{ __html: sanitizeDictionaryHtml(dictionaryResult) }} />{dictionaryResult.startsWith("No definition") && <button className="dictionary-custom" onClick={chooseCustomDictionary}>Choose another dictionary</button>}<button className="priberam-link" onClick={openInPriberam}>Open in Priberam ↗</button><button onClick={() => setDictionaryResult("")} aria-label="Close definition">×</button></div>}{editorMode === "source" ? <textarea ref={editorRef} aria-label="Writing editor" className="writing-editor" spellCheck value={text} onSelect={(event) => setSelectedWord(event.currentTarget.value.slice(event.currentTarget.selectionStart, event.currentTarget.selectionEnd).trim().split(/\s+/u)[0] || "")} onChange={(event) => updateText(event.target.value)} style={{ fontSize }} /> : editorMode === "live" ? <LiveMarkdownEditor text={text} onChange={updateText} fontSize={fontSize} /> : <MarkdownPreview text={text} />}</section><footer className="statusbar"><span>{words} words</span><span>{text.length} characters</span><span className="status-spacer" /><button className="daily-count" onClick={() => setView("stats")}><span className="spark">✦</span> {todayWordsAdded} words added today <span className="goal">/ 500</span></button><label className="language-select"><select value={language} onChange={(event) => setLanguage(event.target.value as WritingLanguage)} aria-label="Writing language"><option value="en">English</option><option value="pt-PT">Português (Portugal)</option></select></label></footer></>}
-        {view === "stats" && <StatsLive onBack={() => setView("editor")} />}
-        {view === "settings" && <Settings theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} language={language} setLanguage={setLanguage} aiConfigured={aiConfigured} aiPreferences={aiPreferences} saveAiKey={saveAiKey} saveAiPreferences={async (value) => { await invoke("save_ai_preferences", { preferences: value }); setAiPreferences(value); }} onBack={() => setView("editor")} />}
-      </main>
+  return (
+    <div className={`app-shell ${focus ? "is-focus" : ""}`}>
+      {(synonymBusy || synonymError || synonymSuggestions.length > 0) && (
+        <div className="synonym-popover">
+          <div className="synonym-heading">
+            <strong>Literary alternatives</strong>
+            <button
+              className="synonym-help"
+              data-tooltip={`Shortcuts: 1–${synonymSuggestions.length || 5} to choose · Esc to close`}
+              aria-label={`Keyboard shortcuts: numbers 1 to ${synonymSuggestions.length || 5} choose a synonym, Escape closes the panel`}
+            >
+              <Info size={14} />
+            </button>
+            <button
+              onClick={() => {
+                setSynonymBusy(false);
+                setSynonymSuggestions([]);
+                setSynonymError("");
+              }}
+              aria-label="Close synonyms"
+            >
+              <X size={15} />
+            </button>
+          </div>
+          {synonymBusy && (
+            <p className="synonym-status">
+              Finding alternatives for “{selectedWord}”…
+            </p>
+          )}
+          {synonymError && <p className="synonym-error">{synonymError}</p>}
+          {synonymSuggestions.map((suggestion, index) => (
+            <button
+              className="synonym-option"
+              key={suggestion.replacement}
+              onClick={() => applySynonym(suggestion.replacement)}
+            >
+              <strong>
+                <span className="synonym-index">{index + 1}</span>
+                {suggestion.replacement}
+              </strong>
+              <span>{suggestion.explanation}</span>
+              {suggestion.register && <small>{suggestion.register}</small>}
+            </button>
+          ))}
+        </div>
+      )}
+      {showChrome && (
+        <header className="titlebar">
+          <div className="traffic-lights">
+            <i />
+            <i />
+            <i />
+          </div>
+          <div className="app-title">
+            escritool <span>·</span> {titlebarLabel}
+          </div>
+          <div className="titlebar-actions">
+            <button
+              className="icon-button has-tooltip"
+              data-tooltip={
+                theme === "light"
+                  ? "Switch to dark mode"
+                  : "Switch to light mode"
+              }
+              title={
+                theme === "light"
+                  ? "Switch to dark mode"
+                  : "Switch to light mode"
+              }
+              aria-label="Toggle theme"
+              onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+            >
+              {theme === "light" ? <Sun size={16} /> : <Moon size={16} />}
+            </button>
+          </div>
+        </header>
+      )}
+      <div className="workspace">
+        {showChrome && sidebarOpen && (
+          <aside className="sidebar">
+            <div className="sidebar-top">
+              <button
+                className="workspace-label workspace-button"
+                onClick={openWorkspace}
+              >
+                <FolderOpen className="sidebar-icon" size={15} />{" "}
+                {workspacePath
+                  ? workspacePath.split("/").pop()
+                  : "Open workspace"}
+              </button>
+              <button
+                className="icon-button subtle"
+                aria-label="More workspace options"
+              >
+                <Ellipsis size={16} />
+              </button>
+            </div>
+            <div className="sidebar-section-heading">
+              <span>NOTES</span>
+              <button
+                className="icon-button subtle"
+                aria-label="Open workspace"
+                onClick={openWorkspace}
+              >
+                <Plus size={16} />
+              </button>
+            </div>
+            <nav className="file-tree" aria-label="Workspace files">
+              {files.length === 0 ? (
+                <button className="empty-files" onClick={openWorkspace}>
+                  Choose a folder to begin
+                </button>
+              ) : (
+                files.map((file) => (
+                  <button
+                    key={file.path}
+                    className={`file-item ${activeFile?.path === file.path ? "active" : ""}`}
+                    onClick={() => openFile(file)}
+                  >
+                    <FileText className="sidebar-icon" size={14} />
+                    <span>{file.relativePath.replace(/\.md$/i, "")}</span>
+                    <small>.md</small>
+                  </button>
+                ))
+              )}
+            </nav>
+            {fileError && <p className="file-error">{fileError}</p>}
+            <div className="sidebar-bottom">
+              <button
+                className={`nav-item ${view === "stats" ? "active" : ""}`}
+                onClick={() => setView("stats")}
+              >
+                <BarChart3 className="sidebar-icon" size={15} />
+                <span>Writing</span>
+              </button>
+              <button
+                className={`nav-item ${view === "settings" ? "active" : ""}`}
+                onClick={() => setView("settings")}
+              >
+                <SettingsIcon className="sidebar-icon" size={15} />
+                <span>Preferences</span>
+              </button>
+            </div>
+          </aside>
+        )}
+        <main className="main-area">
+          {view === "editor" && (
+            <>
+              <div className="editor-toolbar">
+                <button
+                  className="icon-button subtle"
+                  onClick={() => setSidebarOpen(!sidebarOpen)}
+                  aria-label="Toggle sidebar"
+                >
+                  {sidebarOpen ? (
+                    <ChevronLeft size={16} />
+                  ) : (
+                    <ChevronRight size={16} />
+                  )}
+                </button>
+                <div className="breadcrumb">
+                  <span>
+                    {activeFile?.relativePath
+                      .split("/")
+                      .slice(0, -1)
+                      .join(" / ") || "Drafts"}
+                  </span>
+                  <b>/</b>
+                  <strong>
+                    {activeFile?.name.replace(/\.md$/i, "") ||
+                      "No document selected"}
+                  </strong>
+                </div>
+                <div className="toolbar-spacer" />
+                <div className="history-actions">
+                  <button
+                    className="toolbar-button"
+                    onClick={undo}
+                    disabled={historyIndex === 0}
+                    title="Undo (⌘Z)"
+                    aria-label="Undo"
+                  >
+                    <Undo2
+                      className="history-icon"
+                      size={18}
+                      strokeWidth={2.5}
+                    />
+                  </button>
+                  <button
+                    className="toolbar-button"
+                    onClick={redo}
+                    disabled={historyIndex >= historyRef.current.length}
+                    title="Redo (⌘⇧Z)"
+                    aria-label="Redo"
+                  >
+                    <Redo2
+                      className="history-icon"
+                      size={18}
+                      strokeWidth={2.5}
+                    />
+                  </button>
+                </div>
+                <button
+                  className="dictionary-button has-tooltip"
+                  data-tooltip={
+                    dictionaryBusy ? "Looking up…" : "Define selected word · ⌘D"
+                  }
+                  title={
+                    dictionaryBusy ? "Looking up…" : "Define selected word · ⌘D"
+                  }
+                  aria-label="Define selected word"
+                  disabled={!selectedWord || dictionaryBusy}
+                  onClick={lookupSelectedWord}
+                >
+                  <BookOpen size={14} />
+                </button>
+                <div className="mode-switch">
+                  <button
+                    className={editorMode === "source" ? "selected" : ""}
+                    onClick={() => setEditorMode("source")}
+                  >
+                    Source
+                  </button>
+                  <button
+                    className={editorMode === "live" ? "selected" : ""}
+                    onClick={() => setEditorMode("live")}
+                  >
+                    Live
+                  </button>
+                  <button
+                    className={editorMode === "preview" ? "selected" : ""}
+                    onClick={() => setEditorMode("preview")}
+                  >
+                    Preview
+                  </button>
+                </div>
+                <span className="save-state">
+                  <span className={`save-dot ${saved ? "saved" : "saving"}`} />
+                  {saved ? "Saved" : "Saving…"}
+                </span>
+                <button
+                  className="toolbar-button has-tooltip"
+                  data-tooltip={focus ? "Exit focus mode · Esc" : "Enter focus mode · ⌘⇧F"}
+                  title={focus ? "Exit focus mode · Esc" : "Enter focus mode · ⌘⇧F"}
+                  aria-label={focus ? "Exit focus mode" : "Enter focus mode"}
+                  onClick={() => setFocus(!focus)}
+                >
+                  <Maximize2 size={14} />
+                </button>
+                <button
+                  className="icon-button subtle has-tooltip"
+                  data-tooltip="More document options · coming soon"
+                  title="More document options · coming soon"
+                  aria-label="More document options"
+                >
+                  <Ellipsis size={16} />
+                </button>
+              </div>
+              <section className="editor-wrap">
+                <div className="editor-meta">
+                  <span>{activeFile ? "MARKDOWN" : "WELCOME"}</span>&nbsp;
+                  <span>
+                    {activeFile
+                      ? "Last edited just now"
+                      : "Open a workspace to begin"}
+                  </span>
+                </div>
+                {searchOpen && (
+                  <div className="search-bar">
+                    <Search className="search-icon" size={14} />
+                    <input
+                      ref={searchInputRef}
+                      value={searchQuery}
+                      onChange={(event) => {
+                        setSearchQuery(event.target.value);
+                        setSearchIndex(0);
+                      }}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          findNext();
+                        }
+                      }}
+                      placeholder="Search in file…"
+                      aria-label="Search in opened file"
+                    />
+                    <span className="search-count">
+                      {searchQuery
+                        ? `${searchMatches.length ? (searchIndex % searchMatches.length) + 1 : 0} / ${searchMatches.length}`
+                        : ""}
+                    </span>
+                    <button
+                      onClick={findNext}
+                      disabled={!searchMatches.length}
+                      aria-label="Find next"
+                    >
+                      <CornerDownLeft size={14} />
+                    </button>
+                    <button
+                      onClick={() => setSearchOpen(false)}
+                      aria-label="Close search"
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                )}
+                {dictionaryResult && (
+                  <div className="dictionary-popover">
+                    <strong>{selectedWord}</strong>
+                    <div
+                      className="dictionary-definition"
+                      dangerouslySetInnerHTML={{
+                        __html: sanitizeDictionaryHtml(dictionaryResult),
+                      }}
+                    />
+                    {dictionaryResult.startsWith("No definition") && (
+                      <button
+                        className="dictionary-custom"
+                        onClick={chooseCustomDictionary}
+                      >
+                        Choose another dictionary
+                      </button>
+                    )}
+                    <button className="priberam-link" onClick={openInPriberam}>
+                      Open in Priberam <ArrowUpRight size={12} />
+                    </button>
+                    <button
+                      onClick={() => setDictionaryResult("")}
+                      aria-label="Close definition"
+                    >
+                      <X size={15} />
+                    </button>
+                  </div>
+                )}
+                {editorMode === "source" ? (
+                  <textarea
+                    ref={editorRef}
+                    aria-label="Writing editor"
+                    className="writing-editor"
+                    spellCheck
+                    value={text}
+                    onSelect={(event) =>
+                      setSelectedWord(
+                        event.currentTarget.value
+                          .slice(
+                            event.currentTarget.selectionStart,
+                            event.currentTarget.selectionEnd,
+                          )
+                          .trim()
+                          .split(/\s+/u)[0] || "",
+                      )
+                    }
+                    onChange={(event) => updateText(event.target.value)}
+                    style={{ fontSize }}
+                  />
+                ) : editorMode === "live" ? (
+                  <LiveMarkdownEditor
+                    text={text}
+                    onChange={updateText}
+                    fontSize={fontSize}
+                  />
+                ) : (
+                  <MarkdownPreview text={text} />
+                )}
+              </section>
+              <footer className="statusbar">
+                <span>{words} words</span>
+                <span>{text.length} characters</span>
+                <span className="status-spacer" />
+                <button
+                  className="daily-count"
+                  onClick={() => setView("stats")}
+                >
+                  <Sparkles className="spark" size={12} /> {todayWordsAdded}{" "}
+                  words added today <span className="goal">/ 500</span>
+                </button>
+                <label className="language-select">
+                  <select
+                    value={language}
+                    onChange={(event) =>
+                      setLanguage(event.target.value as WritingLanguage)
+                    }
+                    aria-label="Writing language"
+                  >
+                    <option value="en">English</option>
+                    <option value="pt-PT">Português (Portugal)</option>
+                  </select>
+                </label>
+              </footer>
+            </>
+          )}
+          {view === "stats" && <StatsLive onBack={() => setView("editor")} />}
+          {view === "settings" && (
+            <Settings
+              theme={theme}
+              setTheme={setTheme}
+              fontSize={fontSize}
+              setFontSize={setFontSize}
+              language={language}
+              setLanguage={setLanguage}
+              aiConfigured={aiConfigured}
+              aiPreferences={aiPreferences}
+              saveAiKey={saveAiKey}
+              saveAiPreferences={async (value) => {
+                await invoke("save_ai_preferences", { preferences: value });
+                setAiPreferences(value);
+              }}
+              onBack={() => setView("editor")}
+            />
+          )}
+        </main>
+      </div>
+      {focus && (
+        <button className="exit-focus" onClick={() => setFocus(false)}>
+          Exit focus <kbd>Esc</kbd>
+        </button>
+      )}
     </div>
-    {focus && <button className="exit-focus" onClick={() => setFocus(false)}>Exit focus <kbd>Esc</kbd></button>}
-  </div>;
+  );
 }
 
 function wordChange(previous: string, next: string) {
   let start = 0;
-  while (start < previous.length && start < next.length && previous[start] === next[start]) start += 1;
+  while (
+    start < previous.length &&
+    start < next.length &&
+    previous[start] === next[start]
+  )
+    start += 1;
   let previousEnd = previous.length;
   let nextEnd = next.length;
-  while (previousEnd > start && nextEnd > start && previous[previousEnd - 1] === next[nextEnd - 1]) { previousEnd -= 1; nextEnd -= 1; }
+  while (
+    previousEnd > start &&
+    nextEnd > start &&
+    previous[previousEnd - 1] === next[nextEnd - 1]
+  ) {
+    previousEnd -= 1;
+    nextEnd -= 1;
+  }
   const wordPattern = /[\p{L}\p{N}]+(?:['’\-][\p{L}\p{N}]+)*/gu;
-  return { wordsAdded: (next.slice(start, nextEnd).match(wordPattern) ?? []).length, wordsRemoved: (previous.slice(start, previousEnd).match(wordPattern) ?? []).length };
+  return {
+    wordsAdded: (next.slice(start, nextEnd).match(wordPattern) ?? []).length,
+    wordsRemoved: (previous.slice(start, previousEnd).match(wordPattern) ?? [])
+      .length,
+  };
 }
 
 function sanitizeDictionaryHtml(value: string) {
   const document = new DOMParser().parseFromString(value, "text/html");
-  const allowed = new Set(["BR", "B", "STRONG", "I", "EM", "P", "UL", "OL", "LI", "SUB", "SUP"]);
-  const escape = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const allowed = new Set([
+    "BR",
+    "B",
+    "STRONG",
+    "I",
+    "EM",
+    "P",
+    "UL",
+    "OL",
+    "LI",
+    "SUB",
+    "SUP",
+  ]);
+  const escape = (text: string) =>
+    text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const clean = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) return escape(node.textContent ?? "");
-    if (!(node instanceof HTMLElement)) return Array.from(node.childNodes).map(clean).join("");
+    if (!(node instanceof HTMLElement))
+      return Array.from(node.childNodes).map(clean).join("");
     const children = Array.from(node.childNodes).map(clean).join("");
     if (!allowed.has(node.tagName)) return children;
     if (node.tagName === "BR") return "<br>";
@@ -307,64 +1157,226 @@ function sanitizeDictionaryHtml(value: string) {
 
 function StatsLive({ onBack }: { onBack: () => void }) {
   const [stats, setStats] = useState<DailyStats[]>([]);
-  useEffect(() => { void invoke<DailyStats[]>("get_writing_stats", { days: 7 }).then(setStats).catch(() => setStats([])); }, []);
-  const today = stats[0] ?? { wordsAdded: 0, wordsRemoved: 0, netWords: 0, localDate: "" };
+  useEffect(() => {
+    void invoke<DailyStats[]>("get_writing_stats", { days: 7 })
+      .then(setStats)
+      .catch(() => setStats([]));
+  }, []);
+  const today = stats[0] ?? {
+    wordsAdded: 0,
+    wordsRemoved: 0,
+    netWords: 0,
+    localDate: "",
+  };
   const weekAdded = stats.reduce((total, item) => total + item.wordsAdded, 0);
   const maxAdded = Math.max(1, ...stats.map((item) => item.wordsAdded));
   async function clearStatistics() {
-    if (!window.confirm("Clear all writing statistics? Your Markdown files will not be changed.")) return;
+    if (
+      !window.confirm(
+        "Clear all writing statistics? Your Markdown files will not be changed.",
+      )
+    )
+      return;
     await invoke("clear_statistics");
     setStats([]);
   }
-  return <section className="page-view stats-view"><PageHeader eyebrow="WRITING" title="A little every day" description="Your writing practice, gathered quietly over time." onBack={onBack} /><div className="stats-grid"><div className="stat-card primary"><span className="stat-label">WORDS ADDED TODAY</span><strong>{today.wordsAdded}</strong><span>new words</span><div className="progress"><i style={{ width: `${Math.min(100, today.wordsAdded / 5)}%` }} /></div><small>{today.wordsRemoved} words removed · {today.netWords} net</small></div><div className="stat-card"><span className="stat-label">THIS WEEK</span><strong>{weekAdded}</strong><span>words added</span><small className="positive">{stats.length} active days</small></div><div className="stat-card"><span className="stat-label">TODAY NET</span><strong>{today.netWords}</strong><span>net word change</span><small>{today.wordsRemoved} words removed</small></div></div><div className="chart-panel"><div className="panel-heading"><div><span className="stat-label">DAILY ACTIVITY</span><h2>Words added</h2></div><div className="range-tabs"><button className="selected">7 days</button><button>30 days</button><button>90 days</button></div></div><div className="chart"><div className="y-axis"><span>{maxAdded}</span><span>{Math.round(maxAdded / 2)}</span><span>0</span></div><div className="bars">{stats.slice().reverse().map((item) => <div className="bar-column" key={item.localDate}><div className="bar" style={{ height: `${Math.max(3, item.wordsAdded / maxAdded * 100)}%` }} /><span>{item.localDate.slice(5)}</span></div>)}</div></div><button className="clear-stats" onClick={clearStatistics}>Clear statistics</button></div></section>;
+  return (
+    <section className="page-view stats-view">
+      <PageHeader
+        eyebrow="WRITING"
+        title="A little every day"
+        description="Your writing practice, gathered quietly over time."
+        onBack={onBack}
+      />
+      <div className="stats-grid">
+        <div className="stat-card primary">
+          <span className="stat-label">WORDS ADDED TODAY</span>
+          <strong>{today.wordsAdded}</strong>
+          <span>new words</span>
+          <div className="progress">
+            <i style={{ width: `${Math.min(100, today.wordsAdded / 5)}%` }} />
+          </div>
+          <small>
+            {today.wordsRemoved} words removed · {today.netWords} net
+          </small>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">THIS WEEK</span>
+          <strong>{weekAdded}</strong>
+          <span>words added</span>
+          <small className="positive">{stats.length} active days</small>
+        </div>
+        <div className="stat-card">
+          <span className="stat-label">TODAY NET</span>
+          <strong>{today.netWords}</strong>
+          <span>net word change</span>
+          <small>{today.wordsRemoved} words removed</small>
+        </div>
+      </div>
+      <div className="chart-panel">
+        <div className="panel-heading">
+          <div>
+            <span className="stat-label">DAILY ACTIVITY</span>
+            <h2>Words added</h2>
+          </div>
+          <div className="range-tabs">
+            <button className="selected">7 days</button>
+            <button>30 days</button>
+            <button>90 days</button>
+          </div>
+        </div>
+        <div className="chart">
+          <div className="y-axis">
+            <span>{maxAdded}</span>
+            <span>{Math.round(maxAdded / 2)}</span>
+            <span>0</span>
+          </div>
+          <div className="bars">
+            {stats
+              .slice()
+              .reverse()
+              .map((item) => (
+                <div className="bar-column" key={item.localDate}>
+                  <div
+                    className="bar"
+                    style={{
+                      height: `${Math.max(3, (item.wordsAdded / maxAdded) * 100)}%`,
+                    }}
+                  />
+                  <span>{item.localDate.slice(5)}</span>
+                </div>
+              ))}
+          </div>
+        </div>
+        <button className="clear-stats" onClick={clearStatistics}>
+          Clear statistics
+        </button>
+      </div>
+    </section>
+  );
 }
 
 function renderInline(text: string): ReactNode[] {
-  const tokens = text.split(/(\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_|`[^`]+`)/g);
+  const tokens = text.split(
+    /(\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_|`[^`]+`)/g,
+  );
   return tokens.map((token, index) => {
-    if (token.startsWith("**") || token.startsWith("__")) return <strong key={index}>{token.slice(2, -2)}</strong>;
-    if (token.startsWith("*") || token.startsWith("_")) return <em key={index}>{token.slice(1, -1)}</em>;
-    if (token.startsWith("`")) return <code key={index}>{token.slice(1, -1)}</code>;
+    if (token.startsWith("**") || token.startsWith("__"))
+      return <strong key={index}>{token.slice(2, -2)}</strong>;
+    if (token.startsWith("*") || token.startsWith("_"))
+      return <em key={index}>{token.slice(1, -1)}</em>;
+    if (token.startsWith("`"))
+      return <code key={index}>{token.slice(1, -1)}</code>;
     return <span key={index}>{token}</span>;
   });
 }
 
 function MarkdownPreview({ text }: { text: string }) {
   const blocks = text.split(/\n{2,}/u);
-  return <article className="markdown-preview">{blocks.map((block, index) => {
-    const lines = block.split("\n");
-    const first = lines[0];
-    if (/^###\s/.test(first)) return <h3 key={index}>{renderInline(first.slice(4))}</h3>;
-    if (/^##\s/.test(first)) return <h2 key={index}>{renderInline(first.slice(3))}</h2>;
-    if (/^#\s/.test(first)) return <h1 key={index}>{renderInline(first.slice(2))}</h1>;
-    if (lines.every((line) => /^[-*]\s/.test(line))) return <ul key={index}>{lines.map((line) => <li key={line}>{renderInline(line.slice(2))}</li>)}</ul>;
-    if (lines.every((line) => /^>\s?/.test(line))) return <blockquote key={index}>{lines.map((line) => <div key={line}>{renderInline(line.replace(/^>\s?/, ""))}</div>)}</blockquote>;
-    return <p key={index}>{lines.map((line, lineIndex) => <span key={line}>{renderInline(line)}{lineIndex < lines.length - 1 && <br />}</span>)}</p>;
-  })}</article>;
+  return (
+    <article className="markdown-preview">
+      {blocks.map((block, index) => {
+        const lines = block.split("\n");
+        const first = lines[0];
+        if (/^###\s/.test(first))
+          return <h3 key={index}>{renderInline(first.slice(4))}</h3>;
+        if (/^##\s/.test(first))
+          return <h2 key={index}>{renderInline(first.slice(3))}</h2>;
+        if (/^#\s/.test(first))
+          return <h1 key={index}>{renderInline(first.slice(2))}</h1>;
+        if (lines.every((line) => /^[-*]\s/.test(line)))
+          return (
+            <ul key={index}>
+              {lines.map((line) => (
+                <li key={line}>{renderInline(line.slice(2))}</li>
+              ))}
+            </ul>
+          );
+        if (lines.every((line) => /^>\s?/.test(line)))
+          return (
+            <blockquote key={index}>
+              {lines.map((line) => (
+                <div key={line}>{renderInline(line.replace(/^>\s?/, ""))}</div>
+              ))}
+            </blockquote>
+          );
+        return (
+          <p key={index}>
+            {lines.map((line, lineIndex) => (
+              <span key={line}>
+                {renderInline(line)}
+                {lineIndex < lines.length - 1 && <br />}
+              </span>
+            ))}
+          </p>
+        );
+      })}
+    </article>
+  );
 }
 
-function LiveMarkdownEditor({ text, onChange, fontSize }: { text: string; onChange: (value: string) => void; fontSize: number }) {
+function LiveMarkdownEditor({
+  text,
+  onChange,
+  fontSize,
+}: {
+  text: string;
+  onChange: (value: string) => void;
+  fontSize: number;
+}) {
   const editorRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const editor = editorRef.current;
     if (!editor) return;
     // Keep the live DOM (and browser caret) during normal typing. Only replace
     // it when the source changed outside this editor, such as opening a file.
-    if (serializeLiveEditor(editor) !== text) editor.innerHTML = markdownToHtml(text);
+    if (serializeLiveEditor(editor) !== text)
+      editor.innerHTML = markdownToHtml(text);
   }, [text]);
-  return <div ref={editorRef} className="markdown-preview live-editor" contentEditable suppressContentEditableWarning onInput={(event) => onChange(serializeLiveEditor(event.currentTarget))} style={{ fontSize }} />;
+  return (
+    <div
+      ref={editorRef}
+      className="markdown-preview live-editor"
+      contentEditable
+      suppressContentEditableWarning
+      onInput={(event) => onChange(serializeLiveEditor(event.currentTarget))}
+      style={{ fontSize }}
+    />
+  );
 }
 
 function markdownToHtml(markdown: string) {
-  const escape = (value: string) => value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const inline = (value: string) => escape(value).replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>").replace(/__([^_]+)__/g, "<strong>$1</strong>").replace(/\*([^*]+)\*/g, "<em>$1</em>").replace(/_([^_]+)_/g, "<em>$1</em>").replace(/`([^`]+)`/g, "<code>$1</code>");
-  return markdown.split(/\n{2,}/u).map((block) => { const lines = block.split("\n"); const first = lines[0]; if (/^###\s/.test(first)) return `<h3>${inline(first.slice(4))}</h3>`; if (/^##\s/.test(first)) return `<h2>${inline(first.slice(3))}</h2>`; if (/^#\s/.test(first)) return `<h1>${inline(first.slice(2))}</h1>`; if (lines.every((line) => /^[-*]\s/.test(line))) return `<ul>${lines.map((line) => `<li>${inline(line.slice(2))}</li>`).join("")}</ul>`; if (lines.every((line) => /^>\s?/.test(line))) return `<blockquote>${lines.map((line) => inline(line.replace(/^>\s?/, ""))).join("<br>")}</blockquote>`; return `<p>${lines.map(inline).join("<br>")}</p>`; }).join("");
+  const escape = (value: string) =>
+    value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const inline = (value: string) =>
+    escape(value)
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/__([^_]+)__/g, "<strong>$1</strong>")
+      .replace(/\*([^*]+)\*/g, "<em>$1</em>")
+      .replace(/_([^_]+)_/g, "<em>$1</em>")
+      .replace(/`([^`]+)`/g, "<code>$1</code>");
+  return markdown
+    .split(/\n{2,}/u)
+    .map((block) => {
+      const lines = block.split("\n");
+      const first = lines[0];
+      if (/^###\s/.test(first)) return `<h3>${inline(first.slice(4))}</h3>`;
+      if (/^##\s/.test(first)) return `<h2>${inline(first.slice(3))}</h2>`;
+      if (/^#\s/.test(first)) return `<h1>${inline(first.slice(2))}</h1>`;
+      if (lines.every((line) => /^[-*]\s/.test(line)))
+        return `<ul>${lines.map((line) => `<li>${inline(line.slice(2))}</li>`).join("")}</ul>`;
+      if (lines.every((line) => /^>\s?/.test(line)))
+        return `<blockquote>${lines.map((line) => inline(line.replace(/^>\s?/, ""))).join("<br>")}</blockquote>`;
+      return `<p>${lines.map(inline).join("<br>")}</p>`;
+    })
+    .join("");
 }
 
 function serializeLiveEditor(root: HTMLElement) {
   const inline = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
-    if (!(node instanceof HTMLElement)) return Array.from(node.childNodes).map(inline).join("");
+    if (!(node instanceof HTMLElement))
+      return Array.from(node.childNodes).map(inline).join("");
     const content = Array.from(node.childNodes).map(inline).join("");
     if (node.tagName === "STRONG") return `**${content}**`;
     if (node.tagName === "EM") return `*${content}*`;
@@ -372,32 +1384,360 @@ function serializeLiveEditor(root: HTMLElement) {
     if (node.tagName === "BR") return "\n";
     return content;
   };
-  return Array.from(root.children).map((element) => { const content = inline(element); const tag = element.tagName.toLowerCase(); if (tag === "h1") return `# ${content}`; if (tag === "h2") return `## ${content}`; if (tag === "h3") return `### ${content}`; if (tag === "ul") return Array.from(element.children).map((item) => `- ${inline(item)}`).join("\n"); if (tag === "blockquote") return content.split("\n").map((line) => `> ${line}`).join("\n"); return content; }).join("\n\n");
+  return Array.from(root.children)
+    .map((element) => {
+      const content = inline(element);
+      const tag = element.tagName.toLowerCase();
+      if (tag === "h1") return `# ${content}`;
+      if (tag === "h2") return `## ${content}`;
+      if (tag === "h3") return `### ${content}`;
+      if (tag === "ul")
+        return Array.from(element.children)
+          .map((item) => `- ${inline(item)}`)
+          .join("\n");
+      if (tag === "blockquote")
+        return content
+          .split("\n")
+          .map((line) => `> ${line}`)
+          .join("\n");
+      return content;
+    })
+    .join("\n\n");
 }
 
-function PageHeader({ eyebrow, title, description, onBack }: { eyebrow: string; title: string; description: string; onBack: () => void }) { return <div className="page-header"><button className="back-button" onClick={onBack}>‹ <span>Back to writing</span></button><span className="eyebrow">{eyebrow}</span><h1>{title}</h1><p>{description}</p></div>; }
-
-function Settings({ theme, setTheme, fontSize, setFontSize, language, setLanguage, aiConfigured, aiPreferences, saveAiKey, saveAiPreferences, onBack }: { theme: Theme; setTheme: (theme: Theme) => void; fontSize: number; setFontSize: (size: number) => void; language: WritingLanguage; setLanguage: (language: WritingLanguage) => void; aiConfigured: boolean; aiPreferences: AiPreferences; saveAiKey: (apiKey: string) => Promise<void>; saveAiPreferences: (preferences: AiPreferences) => Promise<void>; onBack: () => void }) {
-  return <section className="page-view settings-view"><SettingsBase theme={theme} setTheme={setTheme} fontSize={fontSize} setFontSize={setFontSize} language={language} setLanguage={setLanguage} onBack={onBack} /><AiSettings configured={aiConfigured} preferences={aiPreferences} save={saveAiKey} savePreferences={saveAiPreferences} /></section>;
+function PageHeader({
+  eyebrow,
+  title,
+  description,
+  onBack,
+}: {
+  eyebrow: string;
+  title: string;
+  description: string;
+  onBack: () => void;
+}) {
+  return (
+    <div className="page-header">
+      <button className="back-button" onClick={onBack}>
+        <ChevronLeft size={14} /> <span>Back to writing</span>
+      </button>
+      <span className="eyebrow">{eyebrow}</span>
+      <h1>{title}</h1>
+      <p>{description}</p>
+    </div>
+  );
 }
 
-function SettingsBase({ theme, setTheme, fontSize, setFontSize, language, setLanguage, onBack }: { theme: Theme; setTheme: (theme: Theme) => void; fontSize: number; setFontSize: (size: number) => void; language: WritingLanguage; setLanguage: (language: WritingLanguage) => void; onBack: () => void }) {
-  return <section className="page-view settings-view"><PageHeader eyebrow="PREFERENCES" title="Make it yours" description="A quiet space, tuned to the way you think." onBack={onBack} /><div className="settings-section"><h2>Appearance</h2><SettingRow label="Theme" hint="Choose how escritool looks"><div className="segmented"><button className={theme === "light" ? "selected" : ""} onClick={() => setTheme("light")}>Light</button><button className={theme === "dark" ? "selected" : ""} onClick={() => setTheme("dark")}>Dark</button><button>System</button></div></SettingRow><SettingRow label="Editor font" hint="The typeface you write in"><select defaultValue="Literata"><option>Literata</option><option>Georgia</option><option>System serif</option></select></SettingRow><SettingRow label="Font size" hint={`${fontSize}px`}><div className="range-control"><input type="range" min="15" max="24" value={fontSize} onChange={(event) => setFontSize(Number(event.target.value))} /><span>{fontSize}px</span></div></SettingRow><SettingRow label="Writing width" hint="Comfortable measure for long-form writing"><select defaultValue="680 px"><option>600 px</option><option>680 px</option><option>760 px</option></select></SettingRow></div><div className="settings-section"><h2>Writing</h2><SettingRow label="Writing language" hint="Used for word counts and dictionary lookup"><select value={language} onChange={(event) => setLanguage(event.target.value as WritingLanguage)}><option value="en">English</option><option value="pt-PT">Português (Portugal)</option></select></SettingRow><SettingRow label="Daily word goal" hint="A gentle nudge, not a deadline"><div className="number-input"><input defaultValue="500" type="number" /><span>words</span></div></SettingRow></div><div className="settings-section"><h2>Dictionary</h2><p className="settings-note">Select a dictionary file from the Define button when a word is selected. JSON, TSV, CSV, and simple text definitions are supported.</p></div></section>;
+function Settings({
+  theme,
+  setTheme,
+  fontSize,
+  setFontSize,
+  language,
+  setLanguage,
+  aiConfigured,
+  aiPreferences,
+  saveAiKey,
+  saveAiPreferences,
+  onBack,
+}: {
+  theme: Theme;
+  setTheme: (theme: Theme) => void;
+  fontSize: number;
+  setFontSize: (size: number) => void;
+  language: WritingLanguage;
+  setLanguage: (language: WritingLanguage) => void;
+  aiConfigured: boolean;
+  aiPreferences: AiPreferences;
+  saveAiKey: (apiKey: string) => Promise<void>;
+  saveAiPreferences: (preferences: AiPreferences) => Promise<void>;
+  onBack: () => void;
+}) {
+  return (
+    <section className="page-view settings-view">
+      <SettingsBase
+        theme={theme}
+        setTheme={setTheme}
+        fontSize={fontSize}
+        setFontSize={setFontSize}
+        language={language}
+        setLanguage={setLanguage}
+        onBack={onBack}
+      />
+      <AiSettings
+        configured={aiConfigured}
+        preferences={aiPreferences}
+        save={saveAiKey}
+        savePreferences={saveAiPreferences}
+      />
+    </section>
+  );
 }
 
-function AiSettings({ configured, preferences, save, savePreferences }: { configured: boolean; preferences: AiPreferences; save: (apiKey: string) => Promise<void>; savePreferences: (preferences: AiPreferences) => Promise<void> }) {
+function SettingsBase({
+  theme,
+  setTheme,
+  fontSize,
+  setFontSize,
+  language,
+  setLanguage,
+  onBack,
+}: {
+  theme: Theme;
+  setTheme: (theme: Theme) => void;
+  fontSize: number;
+  setFontSize: (size: number) => void;
+  language: WritingLanguage;
+  setLanguage: (language: WritingLanguage) => void;
+  onBack: () => void;
+}) {
+  return (
+    <section className="page-view settings-view">
+      <PageHeader
+        eyebrow="PREFERENCES"
+        title="Make it yours"
+        description="A quiet space, tuned to the way you think."
+        onBack={onBack}
+      />
+      <div className="settings-section">
+        <h2>Appearance</h2>
+        <SettingRow label="Theme" hint="Choose how escritool looks">
+          <div className="segmented">
+            <button
+              className={theme === "light" ? "selected" : ""}
+              onClick={() => setTheme("light")}
+            >
+              Light
+            </button>
+            <button
+              className={theme === "dark" ? "selected" : ""}
+              onClick={() => setTheme("dark")}
+            >
+              Dark
+            </button>
+            <button>System</button>
+          </div>
+        </SettingRow>
+        <SettingRow label="Editor font" hint="The typeface you write in">
+          <select defaultValue="Literata">
+            <option>Literata</option>
+            <option>Georgia</option>
+            <option>System serif</option>
+          </select>
+        </SettingRow>
+        <SettingRow label="Font size" hint={`${fontSize}px`}>
+          <div className="range-control">
+            <input
+              type="range"
+              min="15"
+              max="24"
+              value={fontSize}
+              onChange={(event) => setFontSize(Number(event.target.value))}
+            />
+            <span>{fontSize}px</span>
+          </div>
+        </SettingRow>
+        <SettingRow
+          label="Writing width"
+          hint="Comfortable measure for long-form writing"
+        >
+          <select defaultValue="680 px">
+            <option>600 px</option>
+            <option>680 px</option>
+            <option>760 px</option>
+          </select>
+        </SettingRow>
+      </div>
+      <div className="settings-section">
+        <h2>Writing</h2>
+        <SettingRow
+          label="Writing language"
+          hint="Used for word counts and dictionary lookup"
+        >
+          <select
+            value={language}
+            onChange={(event) =>
+              setLanguage(event.target.value as WritingLanguage)
+            }
+          >
+            <option value="en">English</option>
+            <option value="pt-PT">Português (Portugal)</option>
+          </select>
+        </SettingRow>
+        <SettingRow
+          label="Daily word goal"
+          hint="A gentle nudge, not a deadline"
+        >
+          <div className="number-input">
+            <input defaultValue="500" type="number" />
+            <span>words</span>
+          </div>
+        </SettingRow>
+      </div>
+      <div className="settings-section">
+        <h2>Dictionary</h2>
+        <p className="settings-note">
+          Select a dictionary file from the Define button when a word is
+          selected. JSON, TSV, CSV, and simple text definitions are supported.
+        </p>
+      </div>
+    </section>
+  );
+}
+
+function AiSettings({
+  configured,
+  preferences,
+  save,
+  savePreferences,
+}: {
+  configured: boolean;
+  preferences: AiPreferences;
+  save: (apiKey: string) => Promise<void>;
+  savePreferences: (preferences: AiPreferences) => Promise<void>;
+}) {
   const [apiKey, setApiKey] = useState("");
   const [saving, setSaving] = useState(false);
   const [status, setStatus] = useState("");
-  const [provider, setProvider] = useState<AiPreferences["provider"]>(preferences.provider);
+  const [provider, setProvider] = useState<AiPreferences["provider"]>(
+    preferences.provider,
+  );
   const [model, setModel] = useState(preferences.model);
-  const [suggestionCount, setSuggestionCount] = useState(preferences.suggestionCount);
+  const [suggestionCount, setSuggestionCount] = useState(
+    preferences.suggestionCount,
+  );
   const [tone, setTone] = useState(preferences.tone);
-  async function handleSave() { if (!apiKey.trim()) return; setSaving(true); setStatus(""); try { await save(apiKey.trim()); setApiKey(""); setStatus("Saved securely in macOS Keychain."); } catch (error) { setStatus(`Could not save key: ${String(error)}`); } finally { setSaving(false); } }
-  async function handlePreferences() { await savePreferences({ provider, model, suggestionCount, tone }); setStatus("Synonym preferences saved."); }
-  return <section className="page-view ai-settings"><div className="settings-section"><h2>AI provider</h2><div className="ai-preference-row"><label>Provider<select value={provider} onChange={(event) => { const next = event.target.value as AiPreferences["provider"]; setProvider(next); if (next === "ollama" && model === "gpt-4o-mini") setModel("llama3.2"); }}><option value="openai">OpenAI</option><option value="ollama">Ollama (local)</option></select></label></div><p className="settings-note">{provider === "ollama" ? "Uses Ollama on this Mac at 127.0.0.1:11434. Start it with `ollama serve` and make sure the selected model is installed." : configured ? "OpenAI API key is stored securely in macOS Keychain." : "Add an OpenAI API key to enable literary synonyms. It is never stored in the workspace."}</p>{provider === "openai" && <div className="ai-key-row"><input type="password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="sk-…" aria-label="OpenAI API key" /><button onClick={handleSave} disabled={!apiKey.trim() || saving}>{saving ? "Saving…" : "Save key"}</button></div>}{status && <p className={`ai-key-status ${status.startsWith("Could") ? "error" : "success"}`}>{status}</p>}</div><div className="settings-section"><h2>Synonym preferences</h2><div className="ai-preference-row"><label>Model<input value={model} onChange={(event) => setModel(event.target.value)} /></label><label>Suggestions<select value={suggestionCount} onChange={(event) => setSuggestionCount(Number(event.target.value))}><option value={5}>5</option><option value={6}>6</option><option value={7}>7</option><option value={8}>8</option></select></label><label>Voice<select value={tone} onChange={(event) => setTone(event.target.value)}><option value="literary">Literary</option><option value="poetic">Poetic</option><option value="precise">Precise</option><option value="subtle">Subtle</option></select></label></div><button className="save-preferences" onClick={handlePreferences}>Save synonym preferences</button></div></section>;
+  async function handleSave() {
+    if (!apiKey.trim()) return;
+    setSaving(true);
+    setStatus("");
+    try {
+      await save(apiKey.trim());
+      setApiKey("");
+      setStatus("Saved securely in macOS Keychain.");
+    } catch (error) {
+      setStatus(`Could not save key: ${String(error)}`);
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function handlePreferences() {
+    await savePreferences({ provider, model, suggestionCount, tone });
+    setStatus("Synonym preferences saved.");
+  }
+  return (
+    <section className="page-view ai-settings">
+      <div className="settings-section">
+        <h2>AI provider</h2>
+        <div className="ai-preference-row">
+          <label>
+            Provider
+            <select
+              value={provider}
+              onChange={(event) => {
+                const next = event.target.value as AiPreferences["provider"];
+                setProvider(next);
+                if (next === "ollama" && model === "gpt-4o-mini")
+                  setModel("llama3.2");
+              }}
+            >
+              <option value="openai">OpenAI</option>
+              <option value="ollama">Ollama (local)</option>
+            </select>
+          </label>
+        </div>
+        <p className="settings-note">
+          {provider === "ollama"
+            ? "Uses Ollama on this Mac at 127.0.0.1:11434. Start it with `ollama serve` and make sure the selected model is installed."
+            : configured
+              ? "OpenAI API key is stored securely in macOS Keychain."
+              : "Add an OpenAI API key to enable literary synonyms. It is never stored in the workspace."}
+        </p>
+        {provider === "openai" && (
+          <div className="ai-key-row">
+            <input
+              type="password"
+              value={apiKey}
+              onChange={(event) => setApiKey(event.target.value)}
+              placeholder="sk-…"
+              aria-label="OpenAI API key"
+            />
+            <button onClick={handleSave} disabled={!apiKey.trim() || saving}>
+              {saving ? "Saving…" : "Save key"}
+            </button>
+          </div>
+        )}
+        {status && (
+          <p
+            className={`ai-key-status ${status.startsWith("Could") ? "error" : "success"}`}
+          >
+            {status}
+          </p>
+        )}
+      </div>
+      <div className="settings-section">
+        <h2>Synonym preferences</h2>
+        <div className="ai-preference-row">
+          <label>
+            Model
+            <input
+              value={model}
+              onChange={(event) => setModel(event.target.value)}
+            />
+          </label>
+          <label>
+            Suggestions
+            <select
+              value={suggestionCount}
+              onChange={(event) =>
+                setSuggestionCount(Number(event.target.value))
+              }
+            >
+              <option value={5}>5</option>
+              <option value={6}>6</option>
+              <option value={7}>7</option>
+              <option value={8}>8</option>
+            </select>
+          </label>
+          <label>
+            Voice
+            <select
+              value={tone}
+              onChange={(event) => setTone(event.target.value)}
+            >
+              <option value="literary">Literary</option>
+              <option value="poetic">Poetic</option>
+              <option value="precise">Precise</option>
+              <option value="subtle">Subtle</option>
+            </select>
+          </label>
+        </div>
+        <button className="save-preferences" onClick={handlePreferences}>
+          Save synonym preferences
+        </button>
+      </div>
+    </section>
+  );
 }
 
-function SettingRow({ label, hint, children }: { label: string; hint: string; children: ReactNode }) { return <div className="setting-row"><div><strong>{label}</strong><span>{hint}</span></div>{children}</div>; }
+function SettingRow({
+  label,
+  hint,
+  children,
+}: {
+  label: string;
+  hint: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="setting-row">
+      <div>
+        <strong>{label}</strong>
+        <span>{hint}</span>
+      </div>
+      {children}
+    </div>
+  );
+}
 
 export default App;

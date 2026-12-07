@@ -919,14 +919,6 @@ input[type="range"] {
 .editor-wrap {
   position: relative;
 }
-.dictionary-button::after {
-  content: "⌘D";
-  margin-left: 5px;
-  font:
-    9px "DM Mono",
-    monospace;
-  color: var(--muted);
-}
 .dictionary-custom {
   background: transparent;
   color: var(--accent);
@@ -1180,6 +1172,36 @@ input[type="range"] {
 .search-bar button:disabled {
   opacity: 0.4;
 }
+.has-tooltip {
+  position: relative;
+}
+.has-tooltip::after {
+  position: absolute;
+  z-index: 8;
+  top: calc(100% + 8px);
+  right: 0;
+  width: max-content;
+  max-width: 230px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--surface);
+  box-shadow: 0 5px 16px #00000014;
+  color: var(--muted);
+  content: attr(data-tooltip);
+  font-size: 10px;
+  line-height: 1.35;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-2px);
+  transition: opacity 0.15s, transform 0.15s;
+  white-space: nowrap;
+}
+.has-tooltip:hover::after,
+.has-tooltip:focus-visible::after {
+  opacity: 1;
+  transform: translateY(0);
+}
 .synonym-help {
   position: relative;
   width: 17px;
@@ -1223,4 +1245,66 @@ input[type="range"] {
 .synonym-help:focus-visible::after {
   opacity: 1;
   transform: translateY(0);
+}
+.history-actions {
+  display: flex;
+  gap: 2px;
+}
+.history-actions .toolbar-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  min-width: 28px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--sidebar);
+  font-size: 15px;
+  line-height: 1;
+}
+.history-icon {
+  width: 18px;
+  height: 18px;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 2.6;
+}
+.history-actions .toolbar-button:disabled {
+  cursor: default;
+  opacity: 0.3;
+}
+.sidebar-icon,
+.icon-button svg,
+.toolbar-button svg,
+.dictionary-button,
+.back-button,
+.priberam-link,
+.daily-count {
+  display: inline-flex;
+  align-items: center;
+}
+.sidebar-icon {
+  flex: 0 0 auto;
+  color: currentColor;
+}
+.workspace-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.file-item .sidebar-icon {
+  color: var(--accent);
+}
+.dictionary-button,
+.priberam-link,
+.back-button {
+  gap: 4px;
+}
+.search-bar .search-icon {
+  flex: 0 0 auto;
 }
