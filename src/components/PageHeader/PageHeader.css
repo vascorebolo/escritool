@@ -1,0 +1,37 @@
+.page-header {
+  margin-bottom: 48px;
+}
+
+.page-header .back-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0;
+  margin-bottom: 36px;
+}
+
+.page-header .back-button:hover {
+  color: var(--ink);
+}
+
+.page-header .eyebrow {
+  display: block;
+  color: var(--accent);
+  font: 500 10px "DM Mono", monospace;
+  letter-spacing: 0.12em;
+}
+
+.page-header h1 {
+  font: 500 32px "Literata", serif;
+  letter-spacing: -0.03em;
+  margin: 11px 0 8px;
+}
+
+.page-header p {
+  color: var(--muted);
+  margin: 0;
+  font-size: 14px;
+}

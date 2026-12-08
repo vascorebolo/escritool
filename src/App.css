@@ -115,7 +115,6 @@ button {
 .sidebar-section-heading,
 .editor-toolbar,
 .statusbar,
-.setting-row,
 .panel-heading {
   display: flex;
   align-items: center;
@@ -486,20 +485,6 @@ kbd {
   padding: 58px 70px 80px;
   overflow: auto;
 }
-.page-header {
-  margin-bottom: 48px;
-}
-.back-button {
-  background: transparent;
-  color: var(--muted);
-  font-size: 12px;
-  padding: 0;
-  margin-bottom: 36px;
-}
-.back-button:hover {
-  color: var(--ink);
-}
-.eyebrow,
 .stat-label {
   display: block;
   color: var(--accent);
@@ -507,18 +492,6 @@ kbd {
     500 10px "DM Mono",
     monospace;
   letter-spacing: 0.12em;
-}
-.page-header h1 {
-  font:
-    500 32px "Literata",
-    serif;
-  letter-spacing: -0.03em;
-  margin: 11px 0 8px;
-}
-.page-header p {
-  color: var(--muted);
-  margin: 0;
-  font-size: 14px;
 }
 .stats-grid {
   display: grid;
@@ -681,24 +654,6 @@ kbd {
   letter-spacing: 0.08em;
   margin-left: 8px;
   vertical-align: middle;
-}
-.setting-row {
-  justify-content: space-between;
-  padding: 14px 0;
-  min-height: 56px;
-}
-.setting-row > div:first-child {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.setting-row strong {
-  font-size: 13px;
-  font-weight: 500;
-}
-.setting-row span {
-  color: var(--muted);
-  font-size: 11px;
 }
 select,
 .number-input {
@@ -1419,7 +1374,6 @@ input[type="range"] {
 .icon-button svg,
 .toolbar-button svg,
 .dictionary-button,
-.back-button,
 .priberam-link,
 .daily-count {
   display: inline-flex;
@@ -1453,8 +1407,7 @@ input[type="range"] {
   color: var(--accent);
 }
 .dictionary-button,
-.priberam-link,
-.back-button {
+.priberam-link {
   gap: 4px;
 }
 .search-bar .search-icon {
