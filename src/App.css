@@ -162,6 +162,10 @@ button {
     monospace;
   letter-spacing: 0.1em;
 }
+.sidebar-create-actions {
+  display: flex;
+  gap: 2px;
+}
 .file-tree {
   display: flex;
   flex-direction: column;
@@ -208,6 +212,92 @@ button {
   font-size: 10px;
   margin-left: auto;
   opacity: 0.7;
+}
+.file-row {
+  position: relative;
+}
+.file-row .file-item {
+  min-width: 0;
+}
+.file-row .file-item span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-item[aria-expanded] {
+  padding-inline-start: 5px;
+}
+.folder-disclosure {
+  flex-shrink: 0;
+}
+.file-item[aria-expanded="true"] .folder-disclosure {
+  transform: rotate(90deg);
+}
+.file-actions {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: flex;
+  align-items: center;
+  padding: 0 3px;
+  border-radius: 0 5px 5px 0;
+  background: var(--sidebar);
+  opacity: 0;
+  pointer-events: none;
+}
+.file-item.active + .file-actions {
+  background: var(--surface);
+}
+.file-row:hover .file-actions,
+.file-row:focus-within .file-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+.file-actions .icon-button {
+  width: 25px;
+  height: 24px;
+}
+.file-rename-form input {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 5px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.delete-note-dialog {
+  width: min(390px, calc(100vw - 32px));
+  padding: 24px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--ink);
+}
+.delete-note-dialog::backdrop {
+  background: #0006;
+}
+.delete-note-dialog h2 {
+  margin: 0;
+  font-size: 19px;
+}
+.delete-note-dialog p {
+  margin: 10px 0 20px;
+  overflow-wrap: anywhere;
+}
+.delete-note-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.delete-note-actions button {
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--paper);
+}
+.delete-note-actions .delete-note-confirm {
+  background: #a3332c;
+  color: white;
 }
 .sidebar-bottom {
   margin-top: auto;
@@ -924,6 +1014,47 @@ input[type="range"] {
 }
 .editor-wrap {
   position: relative;
+}
+.editor-welcome {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 16px;
+  margin: auto;
+  text-align: center;
+}
+.editor-welcome h1 {
+  margin: 0;
+  font: 500 clamp(42px, 7vw, 72px) / 1.08 "Literata", Georgia, serif;
+  letter-spacing: -0.045em;
+}
+.editor-welcome p {
+  max-width: 29ch;
+  margin: 0;
+  color: var(--editor);
+  font: 400 clamp(18px, 2.5vw, 24px) / 1.5 "Literata", Georgia, serif;
+}
+.editor-welcome-icon {
+  display: grid;
+  place-items: center;
+  width: 108px;
+  height: 108px;
+  margin: 8px 0;
+  border-radius: 50%;
+  background: var(--accent-light);
+  color: var(--accent);
+}
+.editor-welcome button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 15px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.editor-welcome button:hover {
+  border-color: var(--accent);
 }
 .dictionary-custom {
   background: transparent;

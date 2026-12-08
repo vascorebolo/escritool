@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -14,15 +14,20 @@ import {
   Ellipsis,
   FileText,
   FolderOpen,
+  FolderPlus,
+  Folder,
   Info,
   Maximize2,
   Moon,
+  PenLine,
+  Pencil,
   Plus,
   Redo2,
   Search,
   Settings as SettingsIcon,
   Sparkles,
   Sun,
+  Trash2,
   Undo2,
   Volume2,
   VolumeX,
@@ -47,6 +52,34 @@ type WorkspaceFile = {
   isDirectory: boolean;
   modifiedAt: number;
 };
+
+function parentFolders(relativePath: string) {
+  const parts = relativePath.split("/").slice(0, -1);
+  return parts.map((_, index) => parts.slice(0, index + 1).join("/"));
+}
+
+function visibleWorkspaceEntries(files: WorkspaceFile[], expandedFolders: Set<string>) {
+  const byParent = new Map<string, WorkspaceFile[]>();
+  for (const file of files) {
+    const parent = file.relativePath.slice(0, Math.max(0, file.relativePath.lastIndexOf("/")));
+    const siblings = byParent.get(parent) ?? [];
+    siblings.push(file);
+    byParent.set(parent, siblings);
+  }
+
+  const visible: { file: WorkspaceFile; depth: number }[] = [];
+  function appendChildren(parent: string, depth: number) {
+    for (const file of byParent.get(parent) ?? []) {
+      visible.push({ file, depth });
+      if (file.isDirectory && expandedFolders.has(file.relativePath)) {
+        appendChildren(file.relativePath, depth + 1);
+      }
+    }
+  }
+  appendChildren("", 0);
+  return visible;
+}
+
 type DailyStats = {
   localDate: string;
   wordsAdded: number;
@@ -93,6 +126,24 @@ function App() {
   const [typingVolume, setTypingVolume] = useState(() => Number(localStorage.getItem("escritool.typingVolume")) || 0.18);
   const [typingSoundStyle, setTypingSoundStyle] = useState<TypingSoundStyle>(() => localStorage.getItem("escritool.typingSoundStyle") === "chime" ? "chime" : "typewriter");
   const [workspacePath, setWorkspacePath] = useState("");
+  const workspacePathRef = useRef("");
+  const [creatingFile, setCreatingFile] = useState(false);
+  const [folderName, setFolderName] = useState<string | null>(null);
+  const [selectedFolder, setSelectedFolder] = useState<WorkspaceFile | null>(null);
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set());
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [renameDraft, setRenameDraft] = useState<{ file: WorkspaceFile; name: string } | null>(null);
+  const [renaming, setRenaming] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<WorkspaceFile | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const fileOperationPath = useRef<string | null>(null);
+  const showDeleteDialog = useCallback((dialog: HTMLDialogElement | null) => {
+    if (dialog && !dialog.open) dialog.showModal();
+  }, []);
+  const focusRenameInput = useCallback((input: HTMLInputElement | null) => {
+    input?.focus();
+    input?.select();
+  }, []);
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [activeFile, setActiveFile] = useState<WorkspaceFile | null>(null);
   const [fileError, setFileError] = useState("");
@@ -109,6 +160,13 @@ function App() {
   >([]);
   const [synonymBusy, setSynonymBusy] = useState(false);
   const [synonymError, setSynonymError] = useState("");
+  const synonymTarget = useRef<{
+    start: number;
+    end: number;
+    selection: string;
+    text: string;
+    path: string | undefined;
+  } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchIndex, setSearchIndex] = useState(0);
@@ -236,6 +294,10 @@ function App() {
 
   function requestSave(file: WorkspaceFile | null, content: string) {
     if (!file) return Promise.resolve();
+    if (autosaveTimerRef.current !== null) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
     if (autosaveMaxTimerRef.current !== null) {
       window.clearTimeout(autosaveMaxTimerRef.current);
       autosaveMaxTimerRef.current = null;
@@ -246,7 +308,7 @@ function App() {
   }
 
   function scheduleAutosave(content: string, file: WorkspaceFile | null) {
-    if (!file) return;
+    if (!file || file.path === fileOperationPath.current) return;
     if (autosaveTimerRef.current !== null)
       window.clearTimeout(autosaveTimerRef.current);
     autosaveTimerRef.current = window.setTimeout(() => {
@@ -438,10 +500,22 @@ function App() {
   }, [titlebarLabel]);
   useEffect(() => {
     function handleShortcut(event: KeyboardEvent) {
+      if (
+        event.metaKey &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        event.key.toLowerCase() === "o"
+      ) {
+        event.preventDefault();
+        if (!event.repeat) void openWorkspace();
+        return;
+      }
       const synonymsOpen =
         synonymBusy || synonymError || synonymSuggestions.length > 0;
       if (synonymsOpen && event.key === "Escape") {
         event.preventDefault();
+        synonymTarget.current = null;
         setSynonymBusy(false);
         setSynonymSuggestions([]);
         setSynonymError("");
@@ -543,6 +617,8 @@ function App() {
     return () => window.removeEventListener("keydown", handleShortcut);
   }, [
     selectedWord,
+    text,
+    activeFile,
     language,
     dictionaryPath,
     dictionaryResult,
@@ -565,6 +641,7 @@ function App() {
       document.removeEventListener("selectionchange", handleSelection);
   }, []);
   async function openWorkspace() {
+    if (fileOperationPath.current) return;
     setFileError("");
     try {
       const selected = await invoke<string | null>("pick_workspace");
@@ -573,10 +650,159 @@ function App() {
         path: selected,
       });
       setWorkspacePath(selected);
+      workspacePathRef.current = selected;
+      setRenameDraft(null);
+      setFolderName(null);
+      setSelectedFolder(null);
       setFiles(workspaceFiles);
-      if (workspaceFiles[0]) await openFile(workspaceFiles[0]);
+      const firstNote = workspaceFiles.find((entry) => !entry.isDirectory);
+      setExpandedFolders(new Set(firstNote ? parentFolders(firstNote.relativePath) : []));
+      if (firstNote) await openFile(firstNote);
     } catch (error) {
       setFileError(String(error));
+    }
+  }
+
+  async function createWorkspaceFolder() {
+    if (!workspacePath || !folderName?.trim() || creatingFolder) return;
+    setCreatingFolder(true);
+    setFileError("");
+    try {
+      const folder = await invoke<WorkspaceFile>("create_workspace_folder", {
+        path: workspacePath,
+        name: folderName,
+      });
+      if (workspacePathRef.current !== workspacePath) return;
+      setFiles((current) =>
+        [...current, folder].sort((a, b) => a.relativePath.localeCompare(b.relativePath)),
+      );
+      setFolderName(null);
+    } catch (error) {
+      if (workspacePathRef.current === workspacePath) setFileError(String(error));
+    } finally {
+      setCreatingFolder(false);
+    }
+  }
+
+  async function createWorkspaceFile() {
+    if (!workspacePath || creatingFile || fileOperationPath.current) return;
+    setCreatingFile(true);
+    setFileError("");
+    try {
+      const file = await invoke<WorkspaceFile>("create_workspace_file", {
+        path: selectedFolder?.path ?? workspacePath,
+      });
+      if (workspacePathRef.current !== workspacePath) return;
+      const note = selectedFolder
+        ? { ...file, relativePath: `${selectedFolder.relativePath}/${file.name}` }
+        : file;
+      setFiles((current) =>
+        [...current, note].sort((a, b) => a.relativePath.localeCompare(b.relativePath)),
+      );
+      setExpandedFolders((current) => new Set([...current, ...parentFolders(note.relativePath)]));
+      await openFile(note);
+      window.requestAnimationFrame(() => editorRef.current?.focus());
+    } catch (error) {
+      setFileError(String(error));
+    } finally {
+      setCreatingFile(false);
+    }
+  }
+
+  function startRename(file: WorkspaceFile) {
+    if (fileOperationPath.current) return;
+    setFileError("");
+    setRenameDraft({ file, name: file.name.replace(/\.md$/i, "") });
+  }
+
+  async function renameWorkspaceFile() {
+    if (!renameDraft || fileOperationPath.current) return;
+    const { file, name } = renameDraft;
+    const isActive = activeFileRef.current?.path === file.path;
+    const content = textRef.current;
+    fileOperationPath.current = file.path;
+    setRenaming(true);
+    setFileError("");
+    try {
+      if (isActive) {
+        await requestSave(activeFileRef.current, content);
+      } else {
+        await saveLoopRef.current;
+      }
+      const path = await invoke<string>("rename_workspace_file", { path: file.path, name });
+      const filename = path.split("/").pop() ?? file.name;
+      const renamed = {
+        ...(activeFileRef.current?.path === file.path ? activeFileRef.current : file),
+        path,
+        name: filename,
+        relativePath: file.relativePath.slice(0, -file.name.length) + filename,
+      };
+      setFiles((current) =>
+        current.map((entry) => entry.path === file.path ? renamed : entry)
+          .sort((a, b) => a.relativePath.localeCompare(b.relativePath)),
+      );
+      if (activeFileRef.current?.path === file.path) {
+        activeFileRef.current = renamed;
+        setActiveFile(renamed);
+      }
+      setRenameDraft(null);
+    } catch (error) {
+      setFileError(String(error));
+    } finally {
+      fileOperationPath.current = null;
+      setRenaming(false);
+      if (isActive && textRef.current !== content) {
+        void requestSave(activeFileRef.current, textRef.current);
+      }
+    }
+  }
+
+  async function deleteWorkspaceFile(file: WorkspaceFile) {
+    if (fileOperationPath.current) return;
+    fileOperationPath.current = file.path;
+    setDeleting(true);
+    setFileError("");
+    try {
+      if (activeFileRef.current?.path === file.path) {
+        await requestSave(activeFileRef.current, textRef.current);
+      } else {
+        await saveLoopRef.current;
+      }
+      await invoke(file.isDirectory ? "delete_workspace_folder" : "delete_workspace_file", {
+        path: file.path,
+      });
+      setFiles((current) => current.filter((entry) => entry.path !== file.path));
+      setSelectedFolder((current) => current?.path === file.path ? null : current);
+      if (file.isDirectory) {
+        setExpandedFolders((current) => {
+          const next = new Set(current);
+          next.delete(file.relativePath);
+          return next;
+        });
+      }
+      setRenameDraft((current) => current?.file.path === file.path ? null : current);
+      if (activeFileRef.current?.path === file.path) {
+        activeFileRef.current = null;
+        textRef.current = "";
+        historyRef.current = [];
+        historyIndexRef.current = 0;
+        setActiveFile(null);
+        setText("");
+        setHistoryIndex(0);
+        setSaved(true);
+        setSelectedWord("");
+        setDictionaryResult("");
+        synonymTarget.current = null;
+        setSynonymBusy(false);
+        setSynonymSuggestions([]);
+        setSynonymError("");
+      }
+    } catch (error) {
+      setFileError(String(error));
+    } finally {
+      fileOperationPath.current = null;
+      setDeleting(false);
+      setDeleteTarget(null);
     }
   }
 
@@ -594,6 +820,7 @@ function App() {
   }
 
   async function openFile(file: WorkspaceFile) {
+    if (fileOperationPath.current) return;
     try {
       await requestSave(activeFileRef.current, textRef.current);
       const content = await invoke<string>("read_text_file", {
@@ -655,26 +882,54 @@ function App() {
   }
 
   async function requestSynonyms() {
-    setSynonymBusy(true);
+    synonymTarget.current = null;
     setSynonymError("");
     setSynonymSuggestions([]);
-    try {
-      const start = text.indexOf(selectedWord);
-      const context =
-        start >= 0
-          ? text.slice(
-              Math.max(0, start - 180),
-              Math.min(text.length, start + selectedWord.length + 180),
-            )
-          : text.slice(0, 360);
-      const result = await invoke<SynonymSuggestion[]>("suggest_synonyms", {
-        request: { selection: selectedWord, context, language },
-      });
-      setSynonymSuggestions(result);
-    } catch (error) {
-      setSynonymError(String(error));
-    } finally {
+    const editor = editorRef.current;
+    const selected = editor
+      ? text.slice(editor.selectionStart, editor.selectionEnd)
+      : window.getSelection()?.toString() ?? "";
+    const selection = selected.trim();
+    const start = editor
+      ? editor.selectionStart + selected.length - selected.trimStart().length
+      : text.indexOf(selection);
+    const end = start + selection.length;
+    // Rendered Markdown selections do not carry source offsets.
+    if (!selection || start < 0 || (!editor && text.indexOf(selection, start + 1) >= 0)) {
       setSynonymBusy(false);
+      setSynonymError("Select the expression in Source mode to find alternatives.");
+      return;
+    }
+    const target = { start, end, selection, text, path: activeFile?.path };
+    synonymTarget.current = target;
+    setSynonymBusy(true);
+    try {
+      const result = await invoke<SynonymSuggestion[]>("suggest_synonyms", {
+        request: {
+          selection,
+          before: text.slice(Math.max(0, start - 180), start),
+          after: text.slice(end, end + 180),
+          language,
+        },
+      });
+      if (synonymTarget.current !== target) return;
+      const normalize = (value: string) =>
+        value.normalize("NFC").trim().replace(/\s+/gu, " ").toLocaleLowerCase(language);
+      const seen = new Set([normalize(selection)]);
+      const singleWord = !/\s/u.test(selection);
+      const suggestions = result.flatMap((suggestion) => {
+        const replacement = suggestion.replacement.trim();
+        const key = normalize(replacement);
+        if (!key || seen.has(key) || (singleWord && /\s/u.test(key))) return [];
+        seen.add(key);
+        return [{ ...suggestion, replacement }];
+      });
+      setSynonymSuggestions(suggestions);
+      if (!suggestions.length) setSynonymError("No distinct alternatives found for this selection.");
+    } catch (error) {
+      if (synonymTarget.current === target) setSynonymError(String(error));
+    } finally {
+      if (synonymTarget.current === target) setSynonymBusy(false);
     }
   }
 
@@ -706,36 +961,27 @@ function App() {
   }
 
   function applySynonym(replacement: string) {
-    if (selectedWord) {
-      const editor = editorRef.current;
-      const selectionStart = editor?.selectionStart ?? -1;
-      const selectionEnd = editor?.selectionEnd ?? -1;
-      const selectedText =
-        selectionStart >= 0 ? text.slice(selectionStart, selectionEnd) : "";
-      const hasMatchingSelection = selectedText.trim() === selectedWord;
-      const start = hasMatchingSelection
-        ? selectionStart
-        : text.indexOf(selectedWord);
-      const end = hasMatchingSelection
-        ? selectionEnd
-        : start + selectedWord.length;
-      if (start >= 0) {
-        commitTextChange(
-          `${text.slice(0, start)}${replacement}${text.slice(end)}`,
+    const target = synonymTarget.current;
+    synonymTarget.current = null;
+    if (target?.text === text && target.path === activeFile?.path) {
+      const { start, end } = target;
+      commitTextChange(
+        `${text.slice(0, start)}${replacement}${text.slice(end)}`,
+        start + replacement.length,
+        start + replacement.length,
+        true,
+        start,
+        end,
+      );
+      window.requestAnimationFrame(() => {
+        editorRef.current?.focus();
+        editorRef.current?.setSelectionRange(
           start + replacement.length,
           start + replacement.length,
-          true,
-          start,
-          end,
         );
-        window.requestAnimationFrame(() => {
-          editorRef.current?.focus();
-          editorRef.current?.setSelectionRange(
-            start + replacement.length,
-            start + replacement.length,
-          );
-        });
-      }
+      });
+    } else {
+      setSynonymError("The document changed. Select the expression again to find alternatives.");
     }
     setSynonymSuggestions([]);
   }
@@ -770,6 +1016,7 @@ function App() {
             </button>
             <button
               onClick={() => {
+                synonymTarget.current = null;
                 setSynonymBusy(false);
                 setSynonymSuggestions([]);
                 setSynonymError("");
@@ -781,7 +1028,7 @@ function App() {
           </div>
           {synonymBusy && (
             <p className="synonym-status">
-              Finding alternatives for “{selectedWord}”…
+              Finding alternatives for “{synonymTarget.current?.selection}”…
             </p>
           )}
           {synonymError && <p className="synonym-error">{synonymError}</p>}
@@ -844,10 +1091,25 @@ function App() {
       )}
       <div className="workspace">
         {showChrome && sidebarOpen && (
-          <aside className="sidebar">
+          <aside
+            className="sidebar"
+            tabIndex={0}
+            aria-label="Workspace sidebar"
+            onClick={(event) => {
+              if (event.target === event.currentTarget) event.currentTarget.focus();
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter" && event.target === event.currentTarget && activeFile) {
+                event.preventDefault();
+                startRename(activeFile);
+              }
+            }}
+          >
             <div className="sidebar-top">
               <button
                 className="workspace-label workspace-button"
+                title="Open workspace (⌘O)"
+                aria-keyshortcuts="Meta+O"
                 onClick={openWorkspace}
               >
                 <FolderOpen className="sidebar-icon" size={15} />{" "}
@@ -864,33 +1126,218 @@ function App() {
             </div>
             <div className="sidebar-section-heading">
               <span>NOTES</span>
-              <button
-                className="icon-button subtle"
-                aria-label="Open workspace"
-                onClick={openWorkspace}
-              >
-                <Plus size={16} />
-              </button>
+              <div className="sidebar-create-actions">
+                <button
+                  className="icon-button subtle"
+                  aria-label="Create note"
+                  title={selectedFolder
+                    ? `Create note in ${selectedFolder.relativePath}`
+                    : workspacePath ? "Create note in workspace root" : "Open a workspace to create a note"}
+                  disabled={!workspacePath || creatingFile}
+                  onClick={createWorkspaceFile}
+                >
+                  <Plus size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-button subtle"
+                  aria-label="Create folder"
+                  title={workspacePath ? "Create folder" : "Open a workspace to create a folder"}
+                  disabled={!workspacePath || creatingFolder || folderName !== null}
+                  onClick={() => {
+                    setFileError("");
+                    setFolderName("");
+                  }}
+                >
+                  <FolderPlus size={16} />
+                </button>
+              </div>
             </div>
             <nav className="file-tree" aria-label="Workspace files">
-              {files.length === 0 ? (
-                <button className="empty-files" onClick={openWorkspace}>
-                  Choose a folder to begin
+              {folderName !== null && (
+                <form className="file-item file-rename-form" onSubmit={(event) => {
+                  event.preventDefault();
+                  void createWorkspaceFolder();
+                }}>
+                  <Folder size={14} aria-hidden="true" />
+                  <input
+                    ref={focusRenameInput}
+                    aria-label="Folder name"
+                    placeholder="Folder name"
+                    value={folderName}
+                    readOnly={creatingFolder}
+                    onChange={(event) => setFolderName(event.target.value)}
+                    onKeyDown={(event) => {
+                      event.stopPropagation();
+                      if (event.key === "Escape" && !creatingFolder) {
+                        event.preventDefault();
+                        setFolderName(null);
+                        setFileError("");
+                      }
+                    }}
+                  />
+                </form>
+              )}
+              {files.length === 0 && folderName === null ? (
+                <button
+                  className="empty-files"
+                  disabled={creatingFile}
+                  onClick={workspacePath ? createWorkspaceFile : openWorkspace}
+                >
+                  {workspacePath ? "Create your first note" : "Choose a folder to begin"}
                 </button>
               ) : (
-                files.map((file) => (
-                  <button
-                    key={file.path}
-                    className={`file-item ${activeFile?.path === file.path ? "active" : ""}`}
-                    onClick={() => openFile(file)}
-                  >
-                    <FileText className="sidebar-icon" size={14} />
-                    <span>{file.relativePath.replace(/\.md$/i, "")}</span>
-                    <small>.md</small>
-                  </button>
+                visibleWorkspaceEntries(files, expandedFolders).map(({ file, depth }) => file.isDirectory ? (
+                  <div className="file-row" key={file.path} style={{ paddingInlineStart: depth * 14 }}>
+                    <button
+                      type="button"
+                      className={`file-item ${selectedFolder?.path === file.path ? "active" : ""}`}
+                      aria-pressed={selectedFolder?.path === file.path}
+                      aria-expanded={expandedFolders.has(file.relativePath)}
+                      onClick={(event) => {
+                        event.currentTarget.focus();
+                        const expanded = expandedFolders.has(file.relativePath);
+                        setExpandedFolders((current) => {
+                          const next = new Set(current);
+                          if (expanded) next.delete(file.relativePath);
+                          else next.add(file.relativePath);
+                          return next;
+                        });
+                        setSelectedFolder(expanded ? null : file);
+                      }}
+                    >
+                      <ChevronRight className="folder-disclosure" size={12} aria-hidden="true" />
+                      {expandedFolders.has(file.relativePath) ? (
+                        <FolderOpen className="sidebar-icon" size={14} aria-hidden="true" />
+                      ) : (
+                        <Folder className="sidebar-icon" size={14} aria-hidden="true" />
+                      )}
+                      <span>{file.name}</span>
+                    </button>
+                    <div className="file-actions">
+                      <button
+                        type="button"
+                        className="icon-button subtle"
+                        title="Delete folder"
+                        aria-label={`Delete folder ${file.relativePath}`}
+                        onClick={(event) => {
+                          event.currentTarget.focus();
+                          setDeleteTarget(file);
+                        }}
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="file-row" key={file.path} style={{ paddingInlineStart: depth * 14 }}>
+                    {renameDraft?.file.path === file.path ? (
+                      <form className="file-item file-rename-form" onSubmit={(event) => {
+                        event.preventDefault();
+                        void renameWorkspaceFile();
+                      }}>
+                        <input
+                          aria-label="Note name"
+                          ref={focusRenameInput}
+                          value={renameDraft.name}
+                          readOnly={renaming}
+                          onChange={(event) => setRenameDraft({ file, name: event.target.value })}
+                          onKeyDown={(event) => {
+                            event.stopPropagation();
+                            if (event.key === "Enter" && !event.nativeEvent.isComposing) {
+                              event.preventDefault();
+                              void renameWorkspaceFile();
+                            }
+                            if (event.key === "Escape" && !renaming) {
+                              event.preventDefault();
+                              setRenameDraft(null);
+                              setFileError("");
+                            }
+                          }}
+                        />
+                        <small>.md</small>
+                      </form>
+                    ) : (
+                      <>
+                        <button
+                          className={`file-item ${activeFile?.path === file.path ? "active" : ""}`}
+                          onClick={(event) => {
+                            event.currentTarget.focus();
+                            void openFile(file);
+                          }}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" && !event.repeat) {
+                              event.preventDefault();
+                              event.stopPropagation();
+                              startRename(file);
+                            }
+                          }}
+                        >
+                          <FileText className="sidebar-icon" size={14} />
+                          <span>{file.name.replace(/\.md$/i, "")}</span>
+                          <small>.md</small>
+                        </button>
+                        <div className="file-actions">
+                          <button
+                            type="button"
+                            className="icon-button subtle"
+                            title="Rename note"
+                            aria-label={`Rename ${file.name}`}
+                            onClick={() => startRename(file)}
+                          >
+                            <Pencil size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-button subtle"
+                            title="Delete note"
+                            aria-label={`Delete ${file.name}`}
+                            onClick={(event) => {
+                              event.currentTarget.focus();
+                              setDeleteTarget(file);
+                            }}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </div>
                 ))
               )}
             </nav>
+            {deleteTarget && (
+              <dialog
+                className="delete-note-dialog"
+                aria-labelledby="delete-note-title"
+                aria-describedby="delete-note-description"
+                ref={showDeleteDialog}
+                onKeyDown={(event) => event.stopPropagation()}
+                onCancel={(event) => {
+                  event.preventDefault();
+                  if (!deleting) setDeleteTarget(null);
+                }}
+              >
+                <h2 id="delete-note-title">{deleteTarget.isDirectory ? "Delete folder?" : "Delete note?"}</h2>
+                <p id="delete-note-description">
+                  “{deleteTarget.relativePath}” will be permanently deleted from the workspace.
+                  {deleteTarget.isDirectory && " Only empty folders can be deleted."}
+                </p>
+                <div className="delete-note-actions">
+                  <button type="button" disabled={deleting} onClick={() => setDeleteTarget(null)}>
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    className="delete-note-confirm"
+                    disabled={deleting}
+                    onClick={() => void deleteWorkspaceFile(deleteTarget)}
+                  >
+                    {deleting ? "Deleting…" : deleteTarget.isDirectory ? "Delete folder" : "Delete note"}
+                  </button>
+                </div>
+              </dialog>
+            )}
             {fileError && <p className="file-error">{fileError}</p>}
             <div className="sidebar-bottom">
               <button
@@ -930,7 +1377,7 @@ function App() {
                     {activeFile?.relativePath
                       .split("/")
                       .slice(0, -1)
-                      .join(" / ") || "Drafts"}
+                      .join(" / ") || workspacePath.split("/").filter(Boolean).pop() || "Workspace"}
                   </span>
                   <b>/</b>
                   <strong>
@@ -1034,14 +1481,12 @@ function App() {
                 </button>
               </div>
               <section className="editor-wrap">
-                <div className="editor-meta">
-                  <span>{activeFile ? "MARKDOWN" : "WELCOME"}</span>&nbsp;
-                  <span>
-                    {activeFile
-                      ? formatLastEdited(activeFile.modifiedAt, language)
-                      : "Open a workspace to begin"}
-                  </span>
-                </div>
+                {activeFile && (
+                  <div className="editor-meta">
+                    <span />
+                    <span>{formatLastEdited(activeFile.modifiedAt, language)}</span>
+                  </div>
+                )}
                 {searchOpen && (
                   <div className="search-bar">
                     <Search className="search-icon" size={14} />
@@ -1109,7 +1554,29 @@ function App() {
                     </button>
                   </div>
                 )}
-                {editorMode === "source" ? (
+                {!activeFile && !text ? (
+                  <div className="editor-welcome">
+                    <h1>Welcome</h1>
+                    <p>Every story begins with a sentence only you can write.</p>
+                    <div className="editor-welcome-icon" aria-hidden="true">
+                      <PenLine size={58} strokeWidth={1.35} />
+                    </div>
+                    <button
+                      type="button"
+                      title={workspacePath ? "Create note" : "Open workspace (⌘O)"}
+                      aria-keyshortcuts={workspacePath ? undefined : "Meta+O"}
+                      disabled={creatingFile}
+                      onClick={workspacePath ? createWorkspaceFile : openWorkspace}
+                    >
+                      {workspacePath ? (
+                        <Plus size={16} aria-hidden="true" />
+                      ) : (
+                        <FolderOpen size={16} aria-hidden="true" />
+                      )}
+                      {workspacePath ? "Create a note" : "Open a workspace"}
+                    </button>
+                  </div>
+                ) : editorMode === "source" ? (
                   <textarea
                     ref={editorRef}
                     aria-label="Writing editor"

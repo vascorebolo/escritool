@@ -5,7 +5,7 @@ use keyring::Entry;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
@@ -33,7 +33,8 @@ struct DailyStats {
 #[derive(Debug, Deserialize)]
 struct SynonymRequest {
     selection: String,
-    context: String,
+    before: String,
+    after: String,
     language: String,
 }
 
@@ -41,6 +42,7 @@ struct SynonymRequest {
 #[serde(rename_all = "camelCase")]
 struct SynonymSuggestion {
     replacement: String,
+    #[serde(default)]
     explanation: String,
     register: Option<String>,
 }
@@ -77,6 +79,32 @@ struct OllamaProvider {
     tone: String,
 }
 
+fn synonym_prompt(request: &SynonymRequest, count: u8, tone: &str) -> (String, String) {
+    let system = format!(
+        "You are a literary editor. Suggest up to {count} distinct replacements for selection ONLY, in a {tone} tone. Use before and after only to infer the selection's meaning and grammar. Never rewrite or suggest a replacement for any text in before or after. Each replacement must fit directly in place of selection and differ from it. For a single word, return single words only. Preserve meaning, grammar, gender, number, and regional language. Return a JSON object with a suggestions array of objects containing replacement, explanation, and register. Return fewer suggestions or an empty array if necessary."
+    );
+    let user = serde_json::json!({
+        "language": request.language,
+        "selection": request.selection,
+        "before": request.before,
+        "after": request.after,
+    })
+    .to_string();
+    (system, user)
+}
+
+fn parse_synonym_suggestions(content: &str) -> Result<Vec<SynonymSuggestion>, String> {
+    let response: serde_json::Value =
+        serde_json::from_str(content).map_err(|error| error.to_string())?;
+    let suggestions = response["suggestions"]
+        .as_array()
+        .ok_or("The AI provider returned an invalid suggestions list. Try again.")?;
+    Ok(suggestions
+        .iter()
+        .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
+        .collect())
+}
+
 #[async_trait]
 impl AiProvider for OllamaProvider {
     async fn suggest_synonyms(
@@ -84,14 +112,7 @@ impl AiProvider for OllamaProvider {
         request: &SynonymRequest,
     ) -> Result<Vec<SynonymSuggestion>, String> {
         let client = reqwest::Client::new();
-        let system = format!(
-            "You are a literary editor. Return JSON only with a suggestions array containing exactly {} concise objects. The desired tone is {}. Each object must have replacement, explanation, and register. Preserve grammar, number, gender, meaning, tone, and regional language.",
-            self.suggestion_count, self.tone
-        );
-        let user = format!(
-            "Language: {}\nSelected expression: {}\nSurrounding context: {}",
-            request.language, request.selection, request.context
-        );
+        let (system, user) = synonym_prompt(request, self.suggestion_count, &self.tone);
         let response = client
             .post("http://127.0.0.1:11434/api/chat")
             .json(&serde_json::json!({
@@ -118,9 +139,7 @@ impl AiProvider for OllamaProvider {
         let content = body["message"]["content"]
             .as_str()
             .ok_or("Ollama returned no message content")?;
-        let parsed: serde_json::Value =
-            serde_json::from_str(content).map_err(|error| error.to_string())?;
-        serde_json::from_value(parsed["suggestions"].clone()).map_err(|error| error.to_string())
+        parse_synonym_suggestions(content)
     }
 }
 
@@ -131,14 +150,7 @@ impl AiProvider for OpenAiProvider {
         request: &SynonymRequest,
     ) -> Result<Vec<SynonymSuggestion>, String> {
         let client = reqwest::Client::new();
-        let system = format!(
-            "You are a literary editor. Return JSON only with a suggestions array containing {} objects. The desired tone is {}. Each object must have replacement, explanation, and register. Preserve grammar, number, gender, meaning, tone, and regional language.",
-            self.suggestion_count, self.tone
-        );
-        let user = format!(
-            "Language: {}\nSelected expression: {}\nSurrounding context: {}",
-            request.language, request.selection, request.context
-        );
+        let (system, user) = synonym_prompt(request, self.suggestion_count, &self.tone);
         let response = client.post("https://api.openai.com/v1/chat/completions")
             .bearer_auth(&self.api_key)
             .json(&serde_json::json!({
@@ -164,9 +176,7 @@ impl AiProvider for OpenAiProvider {
         let content = body["choices"][0]["message"]["content"]
             .as_str()
             .ok_or("AI provider returned no content")?;
-        let parsed: serde_json::Value =
-            serde_json::from_str(content).map_err(|error| error.to_string())?;
-        serde_json::from_value(parsed["suggestions"].clone()).map_err(|error| error.to_string())
+        parse_synonym_suggestions(content)
     }
 }
 
@@ -506,6 +516,125 @@ fn list_workspace(path: String) -> Result<Vec<WorkspaceFile>, String> {
     Ok(files)
 }
 
+#[tauri::command]
+fn create_workspace_file(path: String) -> Result<WorkspaceFile, String> {
+    let root = PathBuf::from(path);
+    for number in 1.. {
+        let name = if number == 1 {
+            "Untitled.md".to_string()
+        } else {
+            format!("Untitled {number}.md")
+        };
+        let path = root.join(&name);
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => {
+                return Ok(WorkspaceFile {
+                    relative_path: name.clone(),
+                    name,
+                    path: path.to_string_lossy().into_owned(),
+                    is_directory: false,
+                    modified_at: std::time::SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs(),
+                });
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(error) => return Err(format!("Could not create the note: {error}")),
+        }
+    }
+    unreachable!()
+}
+
+#[tauri::command]
+fn create_workspace_folder(path: String, name: String) -> Result<WorkspaceFile, String> {
+    let name = name.trim();
+    if name.is_empty()
+        || matches!(name, "." | "..")
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
+        return Err("Enter a folder name without path separators.".into());
+    }
+
+    let path = PathBuf::from(path).join(name);
+    fs::create_dir(&path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            "A file or folder with that name already exists.".into()
+        } else {
+            format!("Could not create the folder: {error}")
+        }
+    })?;
+    Ok(WorkspaceFile {
+        name: name.into(),
+        path: path.to_string_lossy().into_owned(),
+        relative_path: name.into(),
+        is_directory: true,
+        modified_at: Local::now().timestamp().max(0) as u64,
+    })
+}
+
+#[tauri::command]
+fn rename_workspace_file(path: String, name: String) -> Result<String, String> {
+    let name = name.trim();
+    let stem = name
+        .get(..name.len().saturating_sub(3))
+        .filter(|_| name.to_ascii_lowercase().ends_with(".md"))
+        .unwrap_or(name);
+    if stem.trim().is_empty()
+        || matches!(stem, "." | "..")
+        || stem.contains(['/', '\\'])
+        || stem.chars().any(char::is_control)
+    {
+        return Err("Enter a note name without path separators.".into());
+    }
+
+    let source = PathBuf::from(path);
+    let destination = source.with_file_name(format!("{stem}.md"));
+    if source != destination {
+        fs::hard_link(&source, &destination).map_err(|error| {
+            if error.kind() == std::io::ErrorKind::AlreadyExists {
+                "A note with that name already exists.".into()
+            } else {
+                format!("Could not rename the note: {error}")
+            }
+        })?;
+        if let Err(error) = fs::remove_file(&source) {
+            return match fs::remove_file(&destination) {
+                Ok(()) => Err(format!("Could not rename the note: {error}")),
+                Err(rollback) => Err(format!(
+                    "Could not remove the old name ({error}) or undo the new name ({rollback}). Both names may still exist."
+                )),
+            };
+        }
+    }
+    Ok(destination.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
+fn delete_workspace_file(path: String) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    if !path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+    {
+        return Err("Only Markdown notes can be deleted.".into());
+    }
+    fs::remove_file(path).map_err(|error| format!("Could not delete the note: {error}"))
+}
+
+#[tauri::command]
+fn delete_workspace_folder(path: String) -> Result<(), String> {
+    fs::remove_dir(path).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::DirectoryNotEmpty {
+            "Only empty folders can be deleted.".into()
+        } else {
+            format!("Could not delete the folder: {error}")
+        }
+    })
+}
+
 fn collect_markdown_files(
     root: &Path,
     directory: &Path,
@@ -516,9 +645,7 @@ fn collect_markdown_files(
         let entry = entry.map_err(|error| error.to_string())?;
         let path = entry.path();
         let metadata = entry.metadata().map_err(|error| error.to_string())?;
-        if metadata.is_dir() {
-            collect_markdown_files(root, &path, files)?;
-        } else if path
+        if metadata.is_dir() || path
             .extension()
             .and_then(|extension| extension.to_str())
             .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
@@ -532,7 +659,7 @@ fn collect_markdown_files(
                 name: entry.file_name().to_string_lossy().into_owned(),
                 path: path.to_string_lossy().into_owned(),
                 relative_path: relative,
-                is_directory: false,
+                is_directory: metadata.is_dir(),
                 modified_at: metadata
                     .modified()
                     .ok()
@@ -540,6 +667,9 @@ fn collect_markdown_files(
                     .map(|duration| duration.as_secs())
                     .unwrap_or_default(),
             });
+        }
+        if metadata.is_dir() {
+            collect_markdown_files(root, &path, files)?;
         }
     }
     Ok(())
@@ -552,7 +682,12 @@ fn read_text_file(path: String) -> Result<String, String> {
 
 #[tauri::command]
 fn write_text_file(path: String, content: String) -> Result<(), String> {
-    fs::write(path, content).map_err(|error| error.to_string())
+    fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(content.as_bytes()))
+        .map_err(|error| error.to_string())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -580,6 +715,11 @@ pub fn run() {
             get_ai_preferences,
             save_ai_preferences,
             list_workspace,
+            create_workspace_file,
+            create_workspace_folder,
+            rename_workspace_file,
+            delete_workspace_file,
+            delete_workspace_folder,
             read_text_file,
             write_text_file,
             record_edit,
