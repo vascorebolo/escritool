@@ -43,6 +43,31 @@ npm install
 npm run tauri dev
 ```
 
+## Package for macOS
+
+From the repository root, install the locked dependencies and run the Tauri release build:
+
+```sh
+npm ci
+npm run tauri build
+```
+
+Tauri builds the production frontend and Rust backend, then puts the bundles in these directories by default:
+
+- `src-tauri/target/release/bundle/macos/` contains the `.app`. Open it directly or copy it to Applications.
+- `src-tauri/target/release/bundle/dmg/` contains the `.dmg` installer. Open it and drag the app into Applications.
+
+To build just the app bundle, run `npm run tauri build -- --bundles app`. The installed app runs without the development server. Ollama remains a separate install for local synonym suggestions. See the [Tauri app bundle guide](https://v2.tauri.app/distribute/macos-application-bundle/) and [DMG guide](https://v2.tauri.app/distribute/dmg/).
+
+The default build targets your Rust toolchain's architecture. To produce one build for both Apple Silicon and Intel Macs, install both Rust targets and request a universal build:
+
+```sh
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+npm run tauri build -- --target universal-apple-darwin
+```
+
+Universal bundles go under `src-tauri/target/universal-apple-darwin/release/bundle/`. Before distributing a build outside your own Mac, see [Tauri's macOS signing and notarization guide](https://v2.tauri.app/distribute/sign/macos/).
+
 ## Application identity
 
 The application bundle identifier is `com.vascorebolo.escritool`. Application data is stored in the `escritool.sqlite` database, and the OpenAI credential uses the `com.vascorebolo.escritool` macOS Keychain service.
