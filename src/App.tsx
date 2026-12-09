@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode }
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { moveSavedCursors, readCursor, rememberLiveCursor, rememberSourceCursor, restoreLiveCursor } from "./editorCursor";
+import { moveSavedCursors, readCursor, rememberLiveCursor, rememberSourceCursor, restoreLiveCursor, scrollTextareaToOffset } from "./editorCursor";
 import {
   ArrowUpRight,
   AlignJustify,
@@ -31,6 +31,7 @@ import PageHeader from "./components/PageHeader/PageHeader";
 import "./App.css";
 import SettingRow from "./components/SettingRow/SettingRow";
 import WorkspaceSidebar, { type WorkspaceFile } from "./components/WorkspaceSidebar/WorkspaceSidebar";
+import WorkspaceSearch, { type WorkspaceSearchMatch } from "./components/WorkspaceSearch/WorkspaceSearch";
 
 type View = "editor" | "stats" | "settings";
 type Theme = "light" | "dark" | "system";
@@ -145,6 +146,12 @@ function App() {
     path: string | undefined;
   } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [workspaceSearchOpen, setWorkspaceSearchOpen] = useState(false);
+  const [workspaceSearchJump, setWorkspaceSearchJump] = useState<{
+    path: string;
+    line: number;
+    query: string;
+  } | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchIndex, setSearchIndex] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -459,6 +466,22 @@ function App() {
     editor.setSelectionRange(offset, offset);
     editor.scrollTop = position?.scrollTop ?? 0;
   }, [activeFilePath, editorMode, view]);
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    if (workspaceSearchOpen || !editor || !workspaceSearchJump ||
+        activeFilePath !== workspaceSearchJump.path) return;
+    const lines = editor.value.split("\n");
+    const line = Math.min(workspaceSearchJump.line - 1, lines.length - 1);
+    const lineStart = lines.slice(0, line).reduce((offset, value) => offset + value.length + 1, 0);
+    const query = workspaceSearchJump.query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const match = new RegExp(query, "iu").exec(lines[line]);
+    const start = lineStart + (match?.index ?? 0);
+    editor.focus();
+    editor.setSelectionRange(start, start + (match?.[0].length ?? 0));
+    scrollTextareaToOffset(editor, start);
+    rememberSourceCursor(editor);
+    setWorkspaceSearchJump(null);
+  }, [workspaceSearchOpen, workspaceSearchJump, activeFilePath, editorMode, view]);
   useEffect(() => {
     localStorage.setItem("escritool.typingSounds", String(typingSounds));
     localStorage.setItem("escritool.typingVolume", String(typingVolume));
@@ -592,6 +615,7 @@ function App() {
       if (
         (event.metaKey || event.ctrlKey) &&
         !event.shiftKey &&
+        !event.altKey &&
         event.key.toLowerCase() === "f"
       ) {
         event.preventDefault();
@@ -601,10 +625,21 @@ function App() {
       if (
         (event.metaKey || event.ctrlKey) &&
         event.shiftKey &&
+        event.altKey &&
+        event.code === "KeyF"
+      ) {
+        event.preventDefault();
+        if (!event.repeat) setFocus(true);
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.shiftKey &&
+        !event.altKey &&
         event.key.toLowerCase() === "f"
       ) {
         event.preventDefault();
-        setFocus(true);
+        setWorkspaceSearchOpen(true);
         return;
       }
       if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "p") {
@@ -841,11 +876,11 @@ function App() {
   }
 
   async function openFile(file: WorkspaceFile) {
-    if (fileOperationPath.current) return;
+    if (fileOperationPath.current) return false;
     const request = ++openFileRequest.current;
     if (activeFileRef.current?.path === file.path) {
       setView("editor");
-      return;
+      return true;
     }
     const workspace = workspacePathRef.current;
     try {
@@ -853,7 +888,7 @@ function App() {
       const content = await invoke<string>("read_text_file", {
         path: file.path,
       });
-      if (openFileRequest.current !== request || workspacePathRef.current !== workspace || fileOperationPath.current) return;
+      if (openFileRequest.current !== request || workspacePathRef.current !== workspace || fileOperationPath.current) return false;
       if (editorRef.current) rememberSourceCursor(editorRef.current);
       if (liveEditorRef.current) rememberLiveCursor(liveEditorRef.current);
       setActiveFile(file);
@@ -865,9 +900,25 @@ function App() {
       historyIndexRef.current = 0;
       setHistoryIndex(0);
       setView("editor");
+      return true;
     } catch (error) {
       if (openFileRequest.current === request) setFileError(String(error));
+      return false;
     }
+  }
+
+  async function openWorkspaceSearchResult(match: WorkspaceSearchMatch, query: string) {
+    if (!(await openFile(match.file))) return false;
+    setFiles((current) => current.some((file) => file.path === match.file.path)
+      ? current
+      : [...current, match.file].sort((a, b) => a.relativePath.localeCompare(b.relativePath)));
+    setExpandedFolders((current) => new Set([...current, ...parentFolders(match.file.relativePath)]));
+    if (match.line !== null) {
+      setEditorMode("source");
+      setWorkspaceSearchJump({ path: match.file.path, line: match.line, query });
+    }
+    setWorkspaceSearchOpen(false);
+    return true;
   }
 
   async function lookupSelectedWord() {
@@ -1142,6 +1193,15 @@ function App() {
             onNavigate={setView}
           />
         )}
+        {workspaceSearchOpen && (
+          <WorkspaceSearch
+            workspacePath={workspacePath}
+            draftPath={activeFilePath}
+            draftText={text}
+            onClose={() => setWorkspaceSearchOpen(false)}
+            onSelect={openWorkspaceSearchResult}
+          />
+        )}
         <main className="main-area">
           {view === "editor" && (
             <>
@@ -1171,6 +1231,16 @@ function App() {
                   </strong>
                 </div>
                 <div className="toolbar-spacer" />
+                <button
+                  type="button"
+                  className="icon-button subtle has-tooltip"
+                  data-tooltip="Search workspace · ⌘⇧F"
+                  aria-label="Search workspace"
+                  aria-keyshortcuts="Meta+Shift+F"
+                  onClick={() => setWorkspaceSearchOpen(true)}
+                >
+                  <Search size={16} />
+                </button>
                 <div className="history-actions">
                   <button
                     className="toolbar-button"
@@ -1249,8 +1319,8 @@ function App() {
                 </span>
                 <button
                   className="toolbar-button has-tooltip"
-                  data-tooltip={focus ? "Exit focus mode · Esc" : "Enter focus mode · ⌘⇧F"}
-                  title={focus ? "Exit focus mode · Esc" : "Enter focus mode · ⌘⇧F"}
+                  data-tooltip={focus ? "Exit focus mode · Esc" : "Enter focus mode · ⌘⌥⇧F"}
+                  title={focus ? "Exit focus mode · Esc" : "Enter focus mode · ⌘⌥⇧F"}
                   aria-label={focus ? "Exit focus mode" : "Enter focus mode"}
                   onClick={() => setFocus(!focus)}
                 >

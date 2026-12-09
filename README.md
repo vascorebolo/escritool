@@ -8,6 +8,10 @@ Escritool is a focused desktop writing app for plain Markdown files, built with 
 
 Press **⌘O** to open a folder. The sidebar lets you create notes and folders, rename notes, and delete notes or empty folders after confirmation. Click a folder to expand it and choose where the next note will be created. Changes to open notes are saved automatically.
 
+## Search
+
+Press **⌘⇧F** to search Markdown filenames and contents across the workspace, including unsaved edits in the current note. Use the arrow keys to browse results and Enter to open one. Content results jump to the matching line in Source mode. **⌘F** searches the current note, and **⌘⌥⇧F** enters Focus mode.
+
 ## Definitions
 
 Select a word and press **⌘D**, or click the book icon in the editor toolbar. Escritool searches its bundled English or European Portuguese dictionary according to the language selected in the status bar. Bundled lookups work offline and require no AI provider.

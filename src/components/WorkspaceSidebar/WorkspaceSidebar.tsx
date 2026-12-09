@@ -33,7 +33,7 @@ type WorkspaceSidebarProps = {
   fileError: string;
   view: "editor" | SidebarView;
   onOpenWorkspace: () => Promise<void>;
-  onOpenFile: (file: WorkspaceFile) => Promise<void>;
+  onOpenFile: (file: WorkspaceFile) => Promise<boolean>;
   onCreateFile: () => Promise<void>;
   onCreateFolder: (name: string) => Promise<boolean>;
   onRenameFile: (file: WorkspaceFile, name: string) => Promise<boolean>;

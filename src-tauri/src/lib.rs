@@ -5,13 +5,13 @@ use keyring::Entry;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::{Cursor, Read, Write};
+use std::io::{BufRead, BufReader, Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::UNIX_EPOCH;
 use tauri::Manager;
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WorkspaceFile {
     name: String,
@@ -516,6 +516,80 @@ fn list_workspace(path: String) -> Result<Vec<WorkspaceFile>, String> {
     Ok(files)
 }
 
+#[derive(Deserialize)]
+struct SearchDraft {
+    path: String,
+    text: String,
+}
+
+#[derive(Serialize)]
+struct WorkspaceSearchMatch {
+    file: WorkspaceFile,
+    line: Option<usize>,
+    excerpt: String,
+}
+
+#[tauri::command]
+async fn search_workspace(
+    path: String,
+    query: String,
+    draft: Option<SearchDraft>,
+) -> Result<Vec<WorkspaceSearchMatch>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        const LIMIT: usize = 100;
+        let query = query.trim().to_lowercase();
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let files = list_workspace(path)?;
+        let notes = files.iter().filter(|file| !file.is_directory);
+        let mut matches: Vec<_> = notes
+            .clone()
+            .filter(|file| file.name.to_lowercase().contains(&query))
+            .take(LIMIT)
+            .map(|file| WorkspaceSearchMatch {
+                file: file.clone(),
+                line: None,
+                excerpt: String::new(),
+            })
+            .collect();
+
+        for file in notes {
+            if matches.len() == LIMIT {
+                break;
+            }
+            let reader: Box<dyn BufRead> = if let Some(draft) =
+                draft.as_ref().filter(|draft| draft.path == file.path)
+            {
+                Box::new(Cursor::new(draft.text.as_bytes()))
+            } else if let Ok(handle) = fs::File::open(&file.path) {
+                Box::new(BufReader::new(handle))
+            } else {
+                continue;
+            };
+            for (index, line) in reader.lines().enumerate() {
+                let Ok(line) = line else { break };
+                let folded = line.to_lowercase();
+                if let Some(offset) = folded.find(&query) {
+                    let start = folded[..offset].chars().count().saturating_sub(45);
+                    let excerpt: String = line.chars().skip(start).take(160).collect();
+                    matches.push(WorkspaceSearchMatch {
+                        file: file.clone(),
+                        line: Some(index + 1),
+                        excerpt: if start > 0 { format!("…{excerpt}") } else { excerpt },
+                    });
+                    if matches.len() == LIMIT {
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(matches)
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 fn create_workspace_file(path: String) -> Result<WorkspaceFile, String> {
     let root = PathBuf::from(path);
@@ -715,6 +789,7 @@ pub fn run() {
             get_ai_preferences,
             save_ai_preferences,
             list_workspace,
+            search_workspace,
             create_workspace_file,
             create_workspace_folder,
             rename_workspace_file,

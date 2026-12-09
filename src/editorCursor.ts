@@ -36,6 +36,32 @@ export function rememberSourceCursor(editor: HTMLTextAreaElement) {
   saveCursor(path, "source", { offset, scrollTop: editor.scrollTop });
 }
 
+export function scrollTextareaToOffset(editor: HTMLTextAreaElement, offset: number) {
+  const style = getComputedStyle(editor);
+  const mirror = document.createElement("div");
+  Object.assign(mirror.style, {
+    position: "fixed",
+    visibility: "hidden",
+    pointerEvents: "none",
+    boxSizing: "border-box",
+    width: `${editor.clientWidth}px`,
+    padding: style.padding,
+    font: style.font,
+    lineHeight: style.lineHeight,
+    letterSpacing: style.letterSpacing,
+    tabSize: style.tabSize,
+    whiteSpace: "pre-wrap",
+    overflowWrap: "break-word",
+  });
+  const marker = document.createElement("span");
+  marker.textContent = editor.value.slice(offset) || "\u200b";
+  mirror.append(editor.value.slice(0, offset), marker);
+  document.body.append(mirror);
+  const offsetTop = marker.offsetTop;
+  mirror.remove();
+  editor.scrollTop = Math.max(0, offsetTop - editor.clientHeight * 0.4);
+}
+
 export function rememberLiveCursor(editor: HTMLElement) {
   const path = editor.dataset.notePath;
   if (!path) return;
