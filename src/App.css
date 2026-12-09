@@ -338,6 +338,41 @@ button {
   border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
+.document-options {
+  position: relative;
+}
+.document-options-actions {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 12;
+  width: max-content;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface);
+  box-shadow: 0 6px 18px #0002;
+}
+.document-options-actions button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  background: transparent;
+  font-size: 13px;
+}
+.document-options-actions button:hover:not(:disabled) {
+  background: var(--line);
+}
+.document-options-actions button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.document-options-actions kbd {
+  margin-left: 12px;
+  color: var(--muted);
+}
 .breadcrumb {
   display: flex;
   align-items: center;
@@ -431,6 +466,22 @@ kbd {
 }
 .writing-editor::selection {
   background: var(--accent-light);
+}
+.local-search-view {
+  position: relative;
+  padding: 2px;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  overflow-anchor: none;
+}
+.local-search-view mark {
+  background: color-mix(in srgb, var(--accent) 23%, transparent);
+  color: inherit;
+}
+.local-search-view .active-match {
+  border-radius: 2px;
+  background: var(--accent-light);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .statusbar {
   height: 39px;
@@ -806,7 +857,8 @@ input[type="range"] {
 .markdown-preview p {
   margin: 0 0 24px;
 }
-.markdown-preview ul {
+.markdown-preview ul,
+.markdown-preview ol {
   margin: 0 0 24px;
   padding-left: 28px;
 }
@@ -826,19 +878,20 @@ input[type="range"] {
   border-radius: 3px;
   padding: 2px 5px;
 }
-.live-editor {
-  outline: 0;
-  cursor: text;
-  white-space: normal;
+.markdown-preview pre {
+  margin: 0 0 24px;
+  padding: 12px 16px;
+  border-radius: 6px;
+  background: var(--sidebar);
+  overflow: auto;
+  text-align: left;
 }
-.live-editor:focus {
-  caret-color: var(--accent);
+.markdown-preview pre code {
+  padding: 0;
+  background: transparent;
 }
-.live-editor strong {
-  font-weight: 600;
-}
-.live-editor em {
-  font-style: italic;
+.markdown-preview a {
+  color: var(--accent);
 }
 .sidebar {
   position: relative;
@@ -895,6 +948,7 @@ input[type="range"] {
   min-height: 0;
   flex: 1;
   overflow-y: auto;
+  overflow-anchor: none;
 }
 .clear-stats {
   margin-top: 20px;

@@ -1,0 +1,38 @@
+.markdown-preview hr {
+  margin: 24px 0;
+  border: 0;
+  border-top: 1px solid var(--muted);
+}
+
+.markdown-table-scroll {
+  max-width: 100%;
+  margin: 0 0 24px;
+  overflow-x: auto;
+  text-align: left;
+}
+
+.markdown-table-scroll:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.markdown-table-scroll table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9em;
+  line-height: 1.5;
+}
+
+.markdown-table-scroll th,
+.markdown-table-scroll td {
+  min-width: 7ch;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+
+.markdown-table-scroll th {
+  background: var(--sidebar);
+  font-weight: 600;
+}

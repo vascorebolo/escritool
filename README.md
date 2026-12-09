@@ -1,6 +1,6 @@
 # Escritool
 
-Escritool is a focused desktop writing app for plain Markdown files, built with Tauri, React, and TypeScript. Open a local folder as a workspace, organize your notes in the sidebar, and switch between Markdown source, live editing, and preview.
+Escritool is a focused desktop writing app for plain Markdown files, built with Tauri, React, and TypeScript. Open a local folder as a workspace, organize your notes in the sidebar, and press **⌘E** to switch between editing Markdown in Source and reading it in Preview.
 
 ![Escritool welcome screen with the workspace sidebar and Markdown editor toolbar](docs/escritool-welcome.png)
 

@@ -1,8 +1,8 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { moveSavedCursors, readCursor, rememberLiveCursor, rememberSourceCursor, restoreLiveCursor, scrollTextareaToOffset } from "./editorCursor";
+import { moveSavedCursor, readCursor, rememberSourceCursor, scrollTextareaToOffset } from "./editorCursor";
 import {
   ArrowUpRight,
   AlignJustify,
@@ -28,6 +28,8 @@ import {
   X,
 } from "lucide-react";
 import PageHeader from "./components/PageHeader/PageHeader";
+import MarkdownPreview from "./components/MarkdownPreview/MarkdownPreview";
+import LocalSearchView from "./components/LocalSearchView/LocalSearchView";
 import "./App.css";
 import SettingRow from "./components/SettingRow/SettingRow";
 import WorkspaceSidebar, { type WorkspaceFile } from "./components/WorkspaceSidebar/WorkspaceSidebar";
@@ -36,7 +38,7 @@ import WorkspaceSearch, { type WorkspaceSearchMatch } from "./components/Workspa
 type View = "editor" | "stats" | "settings";
 type Theme = "light" | "dark" | "system";
 type EditorFont = "literata" | "georgia" | "system-serif";
-type EditorMode = "source" | "live" | "preview";
+type EditorMode = "source" | "preview";
 type WritingLanguage = "en" | "pt-PT";
 type TypingSoundKind = "key" | "space" | "enter" | "backspace";
 type TypingSoundStyle = "typewriter" | "chime" | "droplet";
@@ -107,7 +109,7 @@ function App() {
   );
   const [fontSize, setFontSize] = useState(() => storedNumber("fontSize", 18, 15, 24));
   const [editorMode, setEditorMode] = useState<EditorMode>(() =>
-    storedChoice("editorMode", "source", ["source", "live", "preview"]),
+    storedChoice("editorMode", "source", ["source", "preview"]),
   );
   const [textAlignment, setTextAlignment] = useState<TextAlignment>(() => localStorage.getItem("escritool.textAlignment") === "left" ? "left" : "justify");
   const [typingSounds, setTypingSounds] = useState(() => localStorage.getItem("escritool.typingSounds") === "true");
@@ -130,6 +132,10 @@ function App() {
   const [todayNetWords, setTodayNetWords] = useState(0);
   const [language, setLanguage] = useState<WritingLanguage>(() => storedChoice("language", "pt-PT", ["en", "pt-PT"]));
   const [selectedWord, setSelectedWord] = useState("");
+  const [hasEditorSelection, setHasEditorSelection] = useState(false);
+  const [documentOptionsOpen, setDocumentOptionsOpen] = useState(false);
+  const documentOptionsRef = useRef<HTMLDivElement>(null);
+  const documentOptionsButtonRef = useRef<HTMLButtonElement>(null);
   const [dictionaryPath, setDictionaryPath] = useState(() => localStorage.getItem("escritool.dictionaryPath") ?? "");
   const [dictionaryResult, setDictionaryResult] = useState("");
   const [dictionaryBusy, setDictionaryBusy] = useState(false);
@@ -146,6 +152,7 @@ function App() {
     path: string | undefined;
   } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
+  const displayEditorMode = searchOpen ? "source" : editorMode;
   const [workspaceSearchOpen, setWorkspaceSearchOpen] = useState(false);
   const [workspaceSearchJump, setWorkspaceSearchJump] = useState<{
     path: string;
@@ -155,8 +162,21 @@ function App() {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchIndex, setSearchIndex] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const localSearchViewRef = useRef<HTMLDivElement>(null);
+  const searchCaret = useRef<{ path: string | undefined; offset: number } | null>(null);
+  const searchExit = useRef<{
+    path: string | undefined;
+    offset: number;
+    scrollTop: number;
+    scrollFraction: number;
+  } | null>(null);
+  const editorWrapRef = useRef<HTMLElement>(null);
+  const pendingModeScroll = useRef<{ path: string | undefined; progress: number } | null>(null);
+  const restoredModeScroll = useRef<{
+    surface: HTMLElement;
+    progress: number;
+  } | null>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
-  const liveEditorRef = useRef<HTMLDivElement>(null);
   const openFileRequest = useRef(0);
   const audioContextRef = useRef<AudioContext | null>(null);
   const textRef = useRef(initialText);
@@ -181,18 +201,16 @@ function App() {
     () => (text.trim() ? text.trim().split(/\s+/u).length : 0),
     [text],
   );
+  const searchSource = useMemo(() => searchOpen ? text.replace(/\r\n?/g, "\n") : "", [searchOpen, text]);
   const searchMatches = useMemo(() => {
-    if (!searchQuery) return [];
-    const matches: number[] = [];
-    const haystack = text.toLocaleLowerCase();
-    const needle = searchQuery.toLocaleLowerCase();
-    let position = 0;
-    while ((position = haystack.indexOf(needle, position)) !== -1) {
-      matches.push(position);
-      position += needle.length;
-    }
-    return matches;
-  }, [text, searchQuery]);
+    if (!searchQuery || !searchSource) return [];
+    const literal = searchQuery.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return Array.from(searchSource.matchAll(new RegExp(literal, "giu")), (match) => ({
+      start: match.index,
+      end: match.index + match[0].length,
+    }));
+  }, [searchSource, searchQuery]);
+  const activeSearchIndex = searchMatches.length ? searchIndex % searchMatches.length : -1;
   const documentTitle =
     activeFile?.name.replace(/\.md$/i, "") ||
     (workspacePath ? workspacePath.split("/").pop() : "Writing");
@@ -460,16 +478,77 @@ function App() {
   }, [activeFile]);
   useLayoutEffect(() => {
     const editor = editorRef.current;
+    const exit = searchExit.current;
+    if (!searchOpen && exit) {
+      searchExit.current = null;
+      if (exit.path === activeFilePath) {
+        if (editor) {
+          const offset = Math.min(exit.offset, editor.value.length);
+          editor.focus({ preventScroll: true });
+          editor.setSelectionRange(offset, offset);
+          editor.scrollTop = exit.scrollTop;
+          rememberSourceCursor(editor);
+          requestAnimationFrame(() => {
+            if (editorRef.current !== editor || editor.selectionStart !== offset ||
+                editor.selectionEnd !== offset) return;
+            editor.scrollTop = exit.scrollTop;
+            rememberSourceCursor(editor);
+          });
+          return;
+        }
+        const rendered = editorWrapRef.current?.querySelector<HTMLElement>(".markdown-preview");
+        if (rendered) {
+          rendered.scrollTop = exit.scrollFraction * (rendered.scrollHeight - rendered.clientHeight);
+          return;
+        }
+      }
+    }
     if (!activeFilePath || !editor) return;
-    const position = readCursor(activeFilePath, "source");
+    const position = readCursor(activeFilePath);
     const offset = Math.min(position?.offset ?? 0, editor.value.length);
     editor.setSelectionRange(offset, offset);
-    editor.scrollTop = position?.scrollTop ?? 0;
-  }, [activeFilePath, editorMode, view]);
+    if (!pendingModeScroll.current) editor.scrollTop = position?.scrollTop ?? 0;
+  }, [activeFilePath, editorMode, searchOpen, view]);
+  useLayoutEffect(() => {
+    const saved = pendingModeScroll.current;
+    pendingModeScroll.current = null;
+    const surface = editorWrapRef.current?.querySelector<HTMLElement>(".writing-editor, .markdown-preview");
+    if (!saved || saved.path !== activeFilePath || !surface) return;
+    const transfer = { surface, progress: saved.progress };
+    restoredModeScroll.current = transfer;
+
+    function restoreScroll() {
+      if (!surface || restoredModeScroll.current !== transfer) return;
+      const scrollableHeight = Math.max(0, surface.scrollHeight - surface.clientHeight);
+      surface.scrollTop = transfer.progress * scrollableHeight;
+      if (surface === editorRef.current) rememberSourceCursor(editorRef.current);
+    }
+
+    function useActualScroll(event: Event) {
+      if (event instanceof KeyboardEvent && (event.metaKey || event.ctrlKey)) return;
+      if (restoredModeScroll.current === transfer) restoredModeScroll.current = null;
+    }
+
+    const interactions = ["wheel", "pointerdown", "touchstart", "keydown", "input"];
+    for (const type of interactions) surface.addEventListener(type, useActualScroll, { passive: true });
+
+    // The WebView can reveal the old caret during the first paint after switching.
+    restoreScroll();
+    let frame = requestAnimationFrame(() => {
+      restoreScroll();
+      frame = requestAnimationFrame(restoreScroll);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      for (const type of interactions) surface.removeEventListener(type, useActualScroll);
+      if (restoredModeScroll.current === transfer) restoredModeScroll.current = null;
+    };
+  }, [activeFilePath, editorMode, searchOpen, view]);
   useLayoutEffect(() => {
     const editor = editorRef.current;
     if (workspaceSearchOpen || !editor || !workspaceSearchJump ||
         activeFilePath !== workspaceSearchJump.path) return;
+    restoredModeScroll.current = null;
     const lines = editor.value.split("\n");
     const line = Math.min(workspaceSearchJump.line - 1, lines.length - 1);
     const lineStart = lines.slice(0, line).reduce((offset, value) => offset + value.length + 1, 0);
@@ -553,17 +632,23 @@ function App() {
       }
       const synonymsOpen =
         synonymBusy || synonymError || synonymSuggestions.length > 0;
+      if (documentOptionsOpen && event.key === "Escape") {
+        event.preventDefault();
+        setDocumentOptionsOpen(false);
+        documentOptionsButtonRef.current?.focus({ preventScroll: true });
+        return;
+      }
+      if (searchOpen && event.key === "Escape") {
+        event.preventDefault();
+        closeLocalSearch();
+        return;
+      }
       if (synonymsOpen && event.key === "Escape") {
         event.preventDefault();
         synonymTarget.current = null;
         setSynonymBusy(false);
         setSynonymSuggestions([]);
         setSynonymError("");
-        return;
-      }
-      if (searchOpen && event.key === "Escape") {
-        event.preventDefault();
-        setSearchOpen(false);
         return;
       }
       if (
@@ -602,9 +687,7 @@ function App() {
       }
       if (event.metaKey && !event.shiftKey && event.key.toLowerCase() === "e") {
         event.preventDefault();
-        setEditorMode((mode) =>
-          mode === "source" ? "live" : mode === "live" ? "preview" : "source",
-        );
+        changeEditorMode(editorMode === "source" ? "preview" : "source");
         return;
       }
       if (event.metaKey && !event.shiftKey && event.key === ",") {
@@ -619,7 +702,10 @@ function App() {
         event.key.toLowerCase() === "f"
       ) {
         event.preventDefault();
+        if (editorRef.current) rememberSourceCursor(editorRef.current);
+        if (!searchOpen) searchCaret.current = null;
         setSearchOpen(true);
+        searchInputRef.current?.focus();
         return;
       }
       if (
@@ -639,12 +725,14 @@ function App() {
         event.key.toLowerCase() === "f"
       ) {
         event.preventDefault();
+        setSearchOpen(false);
         setWorkspaceSearchOpen(true);
         return;
       }
       if (event.metaKey && event.shiftKey && event.key.toLowerCase() === "p") {
         event.preventDefault();
-        setEditorMode((mode) => (mode === "source" ? "live" : "source"));
+        changeEditorMode(editorMode === "source" ? "preview" : "source");
+        return;
       }
       if (
         event.metaKey &&
@@ -659,7 +747,7 @@ function App() {
         event.metaKey &&
         !event.shiftKey &&
         event.key.toLowerCase() === "l" &&
-        selectedWord
+        readEditorSelection().text.trim()
       ) {
         event.preventDefault();
         void requestSynonyms();
@@ -676,22 +764,40 @@ function App() {
     dictionaryResult,
     focus,
     searchOpen,
+    editorMode,
+    searchMatches,
+    activeSearchIndex,
+    documentOptionsOpen,
     synonymBusy,
     synonymError,
     synonymSuggestions,
   ]);
-  useEffect(() => {
-    if (searchOpen) window.setTimeout(() => searchInputRef.current?.focus(), 0);
-  }, [searchOpen]);
+  useLayoutEffect(() => {
+    if (searchOpen) searchInputRef.current?.focus();
+  }, [searchOpen, view]);
   useEffect(() => {
     function handleSelection() {
       const selection = window.getSelection()?.toString().trim() ?? "";
       if (selection) setSelectedWord(selection.split(/\s+/u)[0] ?? "");
+      setHasEditorSelection(Boolean(readEditorSelection().text.trim()));
     }
     document.addEventListener("selectionchange", handleSelection);
     return () =>
       document.removeEventListener("selectionchange", handleSelection);
   }, []);
+  useLayoutEffect(() => {
+    setHasEditorSelection(Boolean(readEditorSelection().text.trim()));
+  }, [activeFilePath, editorMode, searchOpen, view]);
+  useEffect(() => {
+    if (!documentOptionsOpen) return;
+    function dismissOutside(event: PointerEvent) {
+      if (event.target instanceof Node && !documentOptionsRef.current?.contains(event.target)) {
+        setDocumentOptionsOpen(false);
+      }
+    }
+    document.addEventListener("pointerdown", dismissOutside);
+    return () => document.removeEventListener("pointerdown", dismissOutside);
+  }, [documentOptionsOpen]);
   async function openWorkspace() {
     if (fileOperationPath.current) return;
     setFileError("");
@@ -786,7 +892,7 @@ function App() {
         await saveLoopRef.current;
       }
       const path = await invoke<string>("rename_workspace_file", { path: file.path, name });
-      moveSavedCursors(file.path, path);
+      moveSavedCursor(file.path, path);
       const filename = path.split("/").pop() ?? file.name;
       const renamed = {
         ...(activeFileRef.current?.path === file.path ? activeFileRef.current : file),
@@ -827,7 +933,7 @@ function App() {
       await invoke(file.isDirectory ? "delete_workspace_folder" : "delete_workspace_file", {
         path: file.path,
       });
-      if (!file.isDirectory) moveSavedCursors(file.path);
+      if (!file.isDirectory) moveSavedCursor(file.path);
       setFiles((current) => current.filter((entry) => entry.path !== file.path));
       setSelectedFolder((current) => current?.path === file.path ? null : current);
       if (file.isDirectory) {
@@ -890,7 +996,6 @@ function App() {
       });
       if (openFileRequest.current !== request || workspacePathRef.current !== workspace || fileOperationPath.current) return false;
       if (editorRef.current) rememberSourceCursor(editorRef.current);
-      if (liveEditorRef.current) rememberLiveCursor(liveEditorRef.current);
       setActiveFile(file);
       activeFileRef.current = file;
       textRef.current = content;
@@ -962,21 +1067,46 @@ function App() {
     }
   }
 
+  function readEditorSelection(): { text: string; sourceStart: number | null } {
+    const editor = editorRef.current;
+    if (editor) {
+      return {
+        text: editor.value.slice(editor.selectionStart, editor.selectionEnd),
+        sourceStart: editor.selectionStart,
+      };
+    }
+    const preview = editorWrapRef.current?.querySelector(".markdown-preview");
+    const selection = window.getSelection();
+    return {
+      text: preview && selection?.anchorNode && selection.focusNode &&
+        preview.contains(selection.anchorNode) && preview.contains(selection.focusNode)
+        ? selection.toString()
+        : "",
+      sourceStart: null,
+    };
+  }
+
   async function requestSynonyms() {
+    const { text: selected, sourceStart } = readEditorSelection();
+    const selection = selected.trim();
+    if (!selection) return;
     synonymTarget.current = null;
     setSynonymError("");
     setSynonymSuggestions([]);
-    const editor = editorRef.current;
-    const selected = editor
-      ? text.slice(editor.selectionStart, editor.selectionEnd)
-      : window.getSelection()?.toString() ?? "";
-    const selection = selected.trim();
-    const start = editor
-      ? editor.selectionStart + selected.length - selected.trimStart().length
-      : text.indexOf(selection);
-    const end = start + selection.length;
+    // Textareas normalize CRLF to LF, while file offsets refer to the original text.
+    function sourceOffset(offset: number) {
+      for (const match of text.matchAll(/\r\n/g)) {
+        if (match.index >= offset) break;
+        offset++;
+      }
+      return offset;
+    }
+    const trimmedStart = sourceStart === null ? null
+      : sourceStart + selected.length - selected.trimStart().length;
+    const start = trimmedStart === null ? text.indexOf(selection) : sourceOffset(trimmedStart);
+    const end = trimmedStart === null ? start + selection.length : sourceOffset(trimmedStart + selection.length);
     // Rendered Markdown selections do not carry source offsets.
-    if (!selection || start < 0 || (!editor && text.indexOf(selection, start + 1) >= 0)) {
+    if (start < 0 || (sourceStart === null && text.indexOf(selection, start + 1) >= 0)) {
       setSynonymBusy(false);
       setSynonymError("Select the expression in Source mode to find alternatives.");
       return;
@@ -1014,31 +1144,44 @@ function App() {
     }
   }
 
-  function findNext() {
+  function navigateSearch(step: 1 | -1) {
     if (!searchMatches.length) return;
-    const matchIndex = searchIndex % searchMatches.length;
-    const start = searchMatches[matchIndex];
-    const editor = editorRef.current;
-    const revealMatch = () => {
-      if (!editor) return;
-      const maxScroll = Math.max(0, editor.scrollHeight - editor.clientHeight);
-      const documentPosition = text.length ? start / text.length : 0;
-      editor.scrollTop = Math.max(
-        0,
-        Math.min(
-          maxScroll,
-          documentPosition * editor.scrollHeight - editor.clientHeight * 0.45,
-        ),
-      );
-    };
-    editor?.focus();
-    editor?.setSelectionRange(start, start + searchQuery.length);
-    revealMatch();
-    window.requestAnimationFrame(() => {
-      revealMatch();
-      window.requestAnimationFrame(revealMatch);
-    });
-    setSearchIndex((matchIndex + 1) % searchMatches.length);
+    searchCaret.current = null;
+    setSearchIndex((index) => (index + step + searchMatches.length) % searchMatches.length);
+    searchInputRef.current?.focus({ preventScroll: true });
+  }
+
+  function changeEditorMode(mode: EditorMode) {
+    if (mode === editorMode && !searchOpen) return;
+    const surface = editorWrapRef.current?.querySelector<HTMLElement>(".writing-editor, .markdown-preview");
+    if (surface) {
+      if (editorRef.current) rememberSourceCursor(editorRef.current);
+      const restored = restoredModeScroll.current;
+      const scrollableHeight = Math.max(0, surface.scrollHeight - surface.clientHeight);
+      const progress = restored?.surface === surface
+        ? restored.progress
+        : scrollableHeight > 0 ? Math.min(1, Math.max(0, surface.scrollTop / scrollableHeight)) : 0;
+      pendingModeScroll.current = { path: activeFilePath, progress };
+    }
+    setSearchOpen(false);
+    setEditorMode(mode);
+  }
+
+  function closeLocalSearch() {
+    const view = localSearchViewRef.current;
+    const clicked = searchCaret.current;
+    const match = searchMatches[activeSearchIndex];
+    const offset = clicked && clicked.path === activeFilePath ? clicked.offset : match?.start;
+    if (view && offset !== undefined) {
+      searchExit.current = {
+        path: activeFilePath,
+        offset,
+        scrollTop: view.scrollTop,
+        scrollFraction: view.scrollTop / Math.max(1, view.scrollHeight - view.clientHeight),
+      };
+    }
+    searchCaret.current = null;
+    setSearchOpen(false);
   }
 
   function applySynonym(replacement: string) {
@@ -1237,7 +1380,10 @@ function App() {
                   data-tooltip="Search workspace · ⌘⇧F"
                   aria-label="Search workspace"
                   aria-keyshortcuts="Meta+Shift+F"
-                  onClick={() => setWorkspaceSearchOpen(true)}
+                  onClick={() => {
+                    setSearchOpen(false);
+                    setWorkspaceSearchOpen(true);
+                  }}
                 >
                   <Search size={16} />
                 </button>
@@ -1295,20 +1441,14 @@ function App() {
                 </button>
                 <div className="mode-switch">
                   <button
-                    className={editorMode === "source" ? "selected" : ""}
-                    onClick={() => setEditorMode("source")}
+                    className={displayEditorMode === "source" ? "selected" : ""}
+                    onClick={() => changeEditorMode("source")}
                   >
                     Source
                   </button>
                   <button
-                    className={editorMode === "live" ? "selected" : ""}
-                    onClick={() => setEditorMode("live")}
-                  >
-                    Live
-                  </button>
-                  <button
-                    className={editorMode === "preview" ? "selected" : ""}
-                    onClick={() => setEditorMode("preview")}
+                    className={displayEditorMode === "preview" ? "selected" : ""}
+                    onClick={() => changeEditorMode("preview")}
                   >
                     Preview
                   </button>
@@ -1326,16 +1466,43 @@ function App() {
                 >
                   <Maximize2 size={14} />
                 </button>
-                <button
-                  className="icon-button subtle has-tooltip"
-                  data-tooltip="More document options · coming soon"
-                  title="More document options · coming soon"
-                  aria-label="More document options"
-                >
-                  <Ellipsis size={16} />
-                </button>
+                <div className="document-options" ref={documentOptionsRef}>
+                  <button
+                    type="button"
+                    ref={documentOptionsButtonRef}
+                    className="icon-button subtle"
+                    title="More document options"
+                    aria-label="More document options"
+                    aria-expanded={documentOptionsOpen}
+                    aria-controls={documentOptionsOpen ? "document-options-actions" : undefined}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      setHasEditorSelection(Boolean(readEditorSelection().text.trim()));
+                      setDocumentOptionsOpen(!documentOptionsOpen);
+                    }}
+                  >
+                    <Ellipsis size={16} />
+                  </button>
+                  {documentOptionsOpen && (
+                    <div className="document-options-actions" id="document-options-actions">
+                      <button
+                        type="button"
+                        disabled={!hasEditorSelection}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          setDocumentOptionsOpen(false);
+                          void requestSynonyms();
+                        }}
+                      >
+                        <Sparkles size={14} aria-hidden="true" />
+                        Literary alternatives
+                        <kbd>⌘L</kbd>
+                      </button>
+                    </div>
+                  )}
+                </div>
               </div>
-              <section className="editor-wrap" data-editor-font={editorFont}>
+              <section ref={editorWrapRef} className="editor-wrap" data-editor-font={editorFont}>
                 {activeFile && (
                   <div className="editor-meta">
                     <span />
@@ -1349,13 +1516,15 @@ function App() {
                       ref={searchInputRef}
                       value={searchQuery}
                       onChange={(event) => {
+                        searchCaret.current = null;
                         setSearchQuery(event.target.value);
                         setSearchIndex(0);
                       }}
                       onKeyDown={(event) => {
-                        if (event.key === "Enter") {
+                        if (event.key === "Enter" && !event.nativeEvent.isComposing) {
                           event.preventDefault();
-                          findNext();
+                          event.stopPropagation();
+                          navigateSearch(event.shiftKey ? -1 : 1);
                         }
                       }}
                       placeholder="Search in file…"
@@ -1363,18 +1532,19 @@ function App() {
                     />
                     <span className="search-count">
                       {searchQuery
-                        ? `${searchMatches.length ? (searchIndex % searchMatches.length) + 1 : 0} / ${searchMatches.length}`
+                        ? `${activeSearchIndex + 1} / ${searchMatches.length}`
                         : ""}
                     </span>
                     <button
-                      onClick={findNext}
+                      onClick={() => navigateSearch(1)}
                       disabled={!searchMatches.length}
                       aria-label="Find next"
+                      title="Next match: Enter · Previous match: Shift+Enter"
                     >
                       <CornerDownLeft size={14} />
                     </button>
                     <button
-                      onClick={() => setSearchOpen(false)}
+                      onClick={closeLocalSearch}
                       aria-label="Close search"
                     >
                       <X size={15} />
@@ -1431,6 +1601,19 @@ function App() {
                       {workspacePath ? "Create a note" : "Open a workspace"}
                     </button>
                   </div>
+                ) : searchOpen ? (
+                  <LocalSearchView
+                    key={activeFilePath}
+                    text={searchSource}
+                    matches={searchMatches}
+                    activeIndex={activeSearchIndex}
+                    viewRef={localSearchViewRef}
+                    onCaretClick={(offset) => {
+                      searchCaret.current = { path: activeFilePath, offset };
+                    }}
+                    fontSize={fontSize}
+                    textAlignment={textAlignment}
+                  />
                 ) : editorMode === "source" ? (
                   <textarea
                     key={activeFilePath}
@@ -1442,18 +1625,13 @@ function App() {
                     value={text}
                     onSelect={(event) => {
                       rememberSourceCursor(event.currentTarget);
-                      setSelectedWord(
-                        event.currentTarget.value
-                          .slice(
-                            event.currentTarget.selectionStart,
-                            event.currentTarget.selectionEnd,
-                          )
-                          .trim()
-                          .split(/\s+/u)[0] || "",
-                      );
+                      const selection = readEditorSelection().text.trim();
+                      setHasEditorSelection(Boolean(selection));
+                      setSelectedWord(selection.split(/\s+/u)[0] || "");
                     }}
                     onBlur={(event) => rememberSourceCursor(event.currentTarget)}
                     onChange={(event) => {
+                      setHasEditorSelection(Boolean(readEditorSelection().text.trim()));
                       rememberSourceCursor(event.currentTarget);
                       const inputType = (event.nativeEvent as InputEvent).inputType;
                       const soundKind =
@@ -1469,16 +1647,6 @@ function App() {
                       updateText(event.target.value, soundKind);
                     }}
                     style={{ fontSize, textAlign: textAlignment }}
-                  />
-                ) : editorMode === "live" ? (
-                  <LiveMarkdownEditor
-                    key={activeFilePath}
-                    editorRef={liveEditorRef}
-                    filePath={activeFilePath}
-                    text={text}
-                    onChange={(value, soundKind) => updateText(value, soundKind)}
-                    fontSize={fontSize}
-                    textAlignment={textAlignment}
                   />
                 ) : (
                   <MarkdownPreview text={text} fontSize={fontSize} textAlignment={textAlignment} />
@@ -1700,207 +1868,6 @@ function StatsLive({ onBack }: { onBack: () => void }) {
       </div>
     </section>
   );
-}
-
-function renderInline(text: string): ReactNode[] {
-  const tokens = text.split(
-    /(\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_|`[^`]+`)/g,
-  );
-  return tokens.map((token, index) => {
-    if (token.startsWith("**") || token.startsWith("__"))
-      return <strong key={index}>{token.slice(2, -2)}</strong>;
-    if (token.startsWith("*") || token.startsWith("_"))
-      return <em key={index}>{token.slice(1, -1)}</em>;
-    if (token.startsWith("`"))
-      return <code key={index}>{token.slice(1, -1)}</code>;
-    return <span key={index}>{token}</span>;
-  });
-}
-
-function MarkdownPreview({ text, fontSize, textAlignment }: {
-  text: string;
-  fontSize: number;
-  textAlignment: TextAlignment;
-}) {
-  const blocks = text.split(/\n{2,}/u);
-  return (
-    <article className="markdown-preview" style={{ fontSize, textAlign: textAlignment }}>
-      {blocks.map((block, index) => {
-        const lines = block.split("\n");
-        const first = lines[0];
-        if (/^###\s/.test(first))
-          return <h3 key={index}>{renderInline(first.slice(4))}</h3>;
-        if (/^##\s/.test(first))
-          return <h2 key={index}>{renderInline(first.slice(3))}</h2>;
-        if (/^#\s/.test(first))
-          return <h1 key={index}>{renderInline(first.slice(2))}</h1>;
-        if (lines.every((line) => /^[-*]\s/.test(line)))
-          return (
-            <ul key={index}>
-              {lines.map((line) => (
-                <li key={line}>{renderInline(line.slice(2))}</li>
-              ))}
-            </ul>
-          );
-        if (lines.every((line) => /^>\s?/.test(line)))
-          return (
-            <blockquote key={index}>
-              {lines.map((line) => (
-                <div key={line}>{renderInline(line.replace(/^>\s?/, ""))}</div>
-              ))}
-            </blockquote>
-          );
-        return (
-          <p key={index}>
-            {lines.map((line, lineIndex) => (
-              <span key={line}>
-                {renderInline(line)}
-                {lineIndex < lines.length - 1 && <br />}
-              </span>
-            ))}
-          </p>
-        );
-      })}
-    </article>
-  );
-}
-
-function LiveMarkdownEditor({
-  editorRef,
-  filePath,
-  text,
-  onChange,
-  fontSize,
-  textAlignment,
-}: {
-  editorRef: React.RefObject<HTMLDivElement | null>;
-  filePath?: string;
-  text: string;
-  onChange: (value: string, soundKind?: TypingSoundKind | null) => void;
-  fontSize: number;
-  textAlignment: TextAlignment;
-}) {
-  const pendingCursor = useRef<ReturnType<typeof readCursor>>(null);
-  useLayoutEffect(() => {
-    const editor = editorRef.current;
-    if (!editor) return;
-    // Keep the live DOM (and browser caret) during normal typing. Only replace
-    // it when the source changed outside this editor, such as opening a file.
-    if (serializeLiveEditor(editor) !== text)
-      editor.innerHTML = markdownToHtml(text);
-  }, [text]);
-  useLayoutEffect(() => {
-    pendingCursor.current = filePath ? readCursor(filePath, "live") : null;
-    const editor = editorRef.current;
-    if (!editor) return;
-    editor.scrollTop = pendingCursor.current?.scrollTop ?? 0;
-    if (document.activeElement === editor && pendingCursor.current) {
-      restoreLiveCursor(editor, pendingCursor.current.offset);
-      pendingCursor.current = null;
-    }
-  }, [filePath]);
-  function rememberCursor() {
-    const editor = editorRef.current;
-    if (!editor || pendingCursor.current || document.activeElement !== editor) return;
-    rememberLiveCursor(editor);
-  }
-  useEffect(() => {
-    document.addEventListener("selectionchange", rememberCursor);
-    return () => document.removeEventListener("selectionchange", rememberCursor);
-  }, [filePath]);
-  return (
-    <div
-      ref={editorRef}
-      data-note-path={filePath}
-      className="markdown-preview live-editor"
-      style={{ fontSize, textAlign: textAlignment }}
-      contentEditable
-      suppressContentEditableWarning
-      onFocus={(event) => {
-        const position = pendingCursor.current;
-        if (!position) return;
-        restoreLiveCursor(event.currentTarget, position.offset);
-        event.currentTarget.scrollTop = position.scrollTop;
-        pendingCursor.current = null;
-      }}
-      onBlur={(event) => {
-        if (!pendingCursor.current) rememberLiveCursor(event.currentTarget);
-      }}
-      onInput={(event) => {
-        rememberCursor();
-        const inputType = (event.nativeEvent as InputEvent).inputType;
-        const soundKind =
-          inputType === "insertLineBreak"
-            ? "enter"
-            : inputType.startsWith("delete")
-              ? "backspace"
-              : inputType === "insertText"
-                ? "key"
-                : null;
-        onChange(serializeLiveEditor(event.currentTarget), soundKind);
-      }}
-    />
-  );
-}
-
-function markdownToHtml(markdown: string) {
-  const escape = (value: string) =>
-    value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  const inline = (value: string) =>
-    escape(value)
-      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
-      .replace(/__([^_]+)__/g, "<strong>$1</strong>")
-      .replace(/\*([^*]+)\*/g, "<em>$1</em>")
-      .replace(/_([^_]+)_/g, "<em>$1</em>")
-      .replace(/`([^`]+)`/g, "<code>$1</code>");
-  return markdown
-    .split(/\n{2,}/u)
-    .map((block) => {
-      const lines = block.split("\n");
-      const first = lines[0];
-      if (/^###\s/.test(first)) return `<h3>${inline(first.slice(4))}</h3>`;
-      if (/^##\s/.test(first)) return `<h2>${inline(first.slice(3))}</h2>`;
-      if (/^#\s/.test(first)) return `<h1>${inline(first.slice(2))}</h1>`;
-      if (lines.every((line) => /^[-*]\s/.test(line)))
-        return `<ul>${lines.map((line) => `<li>${inline(line.slice(2))}</li>`).join("")}</ul>`;
-      if (lines.every((line) => /^>\s?/.test(line)))
-        return `<blockquote>${lines.map((line) => inline(line.replace(/^>\s?/, ""))).join("<br>")}</blockquote>`;
-      return `<p>${lines.map(inline).join("<br>")}</p>`;
-    })
-    .join("");
-}
-
-function serializeLiveEditor(root: HTMLElement) {
-  const inline = (node: Node): string => {
-    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? "";
-    if (!(node instanceof HTMLElement))
-      return Array.from(node.childNodes).map(inline).join("");
-    const content = Array.from(node.childNodes).map(inline).join("");
-    if (node.tagName === "STRONG") return `**${content}**`;
-    if (node.tagName === "EM") return `*${content}*`;
-    if (node.tagName === "CODE") return `\`${content}\``;
-    if (node.tagName === "BR") return "\n";
-    return content;
-  };
-  return Array.from(root.children)
-    .map((element) => {
-      const content = inline(element);
-      const tag = element.tagName.toLowerCase();
-      if (tag === "h1") return `# ${content}`;
-      if (tag === "h2") return `## ${content}`;
-      if (tag === "h3") return `### ${content}`;
-      if (tag === "ul")
-        return Array.from(element.children)
-          .map((item) => `- ${inline(item)}`)
-          .join("\n");
-      if (tag === "blockquote")
-        return content
-          .split("\n")
-          .map((line) => `> ${line}`)
-          .join("\n");
-      return content;
-    })
-    .join("\n\n");
 }
 
 function Settings({
