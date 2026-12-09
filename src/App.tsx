@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { moveSavedCursors, readCursor, rememberLiveCursor, rememberSourceCursor, restoreLiveCursor } from "./editorCursor";
 import {
   ArrowUpRight,
   AlignJustify,
@@ -32,7 +33,8 @@ import SettingRow from "./components/SettingRow/SettingRow";
 import WorkspaceSidebar, { type WorkspaceFile } from "./components/WorkspaceSidebar/WorkspaceSidebar";
 
 type View = "editor" | "stats" | "settings";
-type Theme = "light" | "dark";
+type Theme = "light" | "dark" | "system";
+type EditorFont = "literata" | "georgia" | "system-serif";
 type EditorMode = "source" | "live" | "preview";
 type WritingLanguage = "en" | "pt-PT";
 type TypingSoundKind = "key" | "space" | "enter" | "backspace";
@@ -40,6 +42,17 @@ type TypingSoundStyle = "typewriter" | "chime" | "droplet";
 type TextAlignment = "left" | "justify";
 
 const initialText = "";
+
+function storedChoice<T extends string>(key: string, fallback: T, choices: readonly T[]): T {
+  const value = localStorage.getItem(`escritool.${key}`);
+  return choices.find((choice) => choice === value) ?? fallback;
+}
+
+function storedNumber(key: string, fallback: number, min: number, max: number) {
+  const raw = localStorage.getItem(`escritool.${key}`);
+  const value = raw === null ? NaN : Number(raw);
+  return Number.isFinite(value) && value >= min && value <= max ? value : fallback;
+}
 
 function parentFolders(relativePath: string) {
   const parts = relativePath.split("/").slice(0, -1);
@@ -80,18 +93,27 @@ const AUTOSAVE_MAX_MS = 120000;
 
 function App() {
   const [view, setView] = useState<View>("editor");
-  const [theme, setTheme] = useState<Theme>("light");
+  const [theme, setTheme] = useState<Theme>(() => storedChoice("theme", "light", ["light", "dark", "system"]));
+  const [systemDark, setSystemDark] = useState(() => window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const effectiveTheme = theme === "system" ? (systemDark ? "dark" : "light") : theme;
   const [focus, setFocus] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [text, setText] = useState(initialText);
   const [saved, setSaved] = useState(true);
   const [historyIndex, setHistoryIndex] = useState(0);
-  const [fontSize, setFontSize] = useState(18);
-  const [editorMode, setEditorMode] = useState<EditorMode>("source");
+  const [editorFont, setEditorFont] = useState<EditorFont>(() =>
+    storedChoice("editorFont", "literata", ["literata", "georgia", "system-serif"]),
+  );
+  const [fontSize, setFontSize] = useState(() => storedNumber("fontSize", 18, 15, 24));
+  const [editorMode, setEditorMode] = useState<EditorMode>(() =>
+    storedChoice("editorMode", "source", ["source", "live", "preview"]),
+  );
   const [textAlignment, setTextAlignment] = useState<TextAlignment>(() => localStorage.getItem("escritool.textAlignment") === "left" ? "left" : "justify");
   const [typingSounds, setTypingSounds] = useState(() => localStorage.getItem("escritool.typingSounds") === "true");
-  const [typingVolume, setTypingVolume] = useState(() => Number(localStorage.getItem("escritool.typingVolume")) || 0.18);
-  const [typingSoundStyle, setTypingSoundStyle] = useState<TypingSoundStyle>(() => localStorage.getItem("escritool.typingSoundStyle") === "chime" ? "chime" : "typewriter");
+  const [typingVolume, setTypingVolume] = useState(() => storedNumber("typingVolume", 0.18, 0.05, 0.4));
+  const [typingSoundStyle, setTypingSoundStyle] = useState<TypingSoundStyle>(() =>
+    storedChoice("typingSoundStyle", "typewriter", ["typewriter", "chime", "droplet"]),
+  );
   const [workspacePath, setWorkspacePath] = useState("");
   const workspacePathRef = useRef("");
   const [creatingFile, setCreatingFile] = useState(false);
@@ -100,13 +122,14 @@ function App() {
   const fileOperationPath = useRef<string | null>(null);
   const [files, setFiles] = useState<WorkspaceFile[]>([]);
   const [activeFile, setActiveFile] = useState<WorkspaceFile | null>(null);
+  const activeFilePath = activeFile?.path;
   const [fileError, setFileError] = useState("");
   const [todayWordsAdded, setTodayWordsAdded] = useState(0);
   const [todayWordsRemoved, setTodayWordsRemoved] = useState(0);
   const [todayNetWords, setTodayNetWords] = useState(0);
-  const [language, setLanguage] = useState<WritingLanguage>("pt-PT");
+  const [language, setLanguage] = useState<WritingLanguage>(() => storedChoice("language", "pt-PT", ["en", "pt-PT"]));
   const [selectedWord, setSelectedWord] = useState("");
-  const [dictionaryPath, setDictionaryPath] = useState("");
+  const [dictionaryPath, setDictionaryPath] = useState(() => localStorage.getItem("escritool.dictionaryPath") ?? "");
   const [dictionaryResult, setDictionaryResult] = useState("");
   const [dictionaryBusy, setDictionaryBusy] = useState(false);
   const [synonymSuggestions, setSynonymSuggestions] = useState<
@@ -126,6 +149,8 @@ function App() {
   const [searchIndex, setSearchIndex] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  const liveEditorRef = useRef<HTMLDivElement>(null);
+  const openFileRequest = useRef(0);
   const audioContextRef = useRef<AudioContext | null>(null);
   const textRef = useRef(initialText);
   const activeFileRef = useRef<WorkspaceFile | null>(null);
@@ -412,17 +437,40 @@ function App() {
   }
 
   useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-  }, [theme]);
+    const preference = window.matchMedia("(prefers-color-scheme: dark)");
+    function updateSystemTheme() {
+      setSystemDark(preference.matches);
+    }
+    updateSystemTheme();
+    preference.addEventListener("change", updateSystemTheme);
+    return () => preference.removeEventListener("change", updateSystemTheme);
+  }, []);
+  useEffect(() => {
+    document.documentElement.dataset.theme = effectiveTheme;
+  }, [effectiveTheme]);
   useEffect(() => {
     activeFileRef.current = activeFile;
   }, [activeFile]);
+  useLayoutEffect(() => {
+    const editor = editorRef.current;
+    if (!activeFilePath || !editor) return;
+    const position = readCursor(activeFilePath, "source");
+    const offset = Math.min(position?.offset ?? 0, editor.value.length);
+    editor.setSelectionRange(offset, offset);
+    editor.scrollTop = position?.scrollTop ?? 0;
+  }, [activeFilePath, editorMode, view]);
   useEffect(() => {
     localStorage.setItem("escritool.typingSounds", String(typingSounds));
     localStorage.setItem("escritool.typingVolume", String(typingVolume));
     localStorage.setItem("escritool.typingSoundStyle", typingSoundStyle);
     localStorage.setItem("escritool.textAlignment", textAlignment);
-  }, [typingSounds, typingVolume, typingSoundStyle, textAlignment]);
+    localStorage.setItem("escritool.theme", theme);
+    localStorage.setItem("escritool.editorFont", editorFont);
+    localStorage.setItem("escritool.fontSize", String(fontSize));
+    localStorage.setItem("escritool.editorMode", editorMode);
+    localStorage.setItem("escritool.language", language);
+    localStorage.setItem("escritool.dictionaryPath", dictionaryPath);
+  }, [typingSounds, typingVolume, typingSoundStyle, textAlignment, theme, editorFont, fontSize, editorMode, language, dictionaryPath]);
   useEffect(
     () => () => {
       if (autosaveTimerRef.current !== null)
@@ -445,6 +493,21 @@ function App() {
     void invoke<AiPreferences>("get_ai_preferences")
       .then(setAiPreferences)
       .catch(() => undefined);
+  }, []);
+  useEffect(() => {
+    const path = localStorage.getItem("escritool.workspacePath");
+    if (!path) return;
+    let cancelled = false;
+    void invoke<WorkspaceFile[]>("list_workspace", { path })
+      .then(async (entries) => {
+        if (!cancelled && !workspacePathRef.current) await activateWorkspace(path, entries);
+      })
+      .catch(() => {
+        if (!cancelled && !workspacePathRef.current) {
+          setFileError("Could not reopen the last workspace. Open a workspace to continue.");
+        }
+      });
+    return () => { cancelled = true; };
   }, []);
   useEffect(() => {
     document.title = `escritool · ${titlebarLabel}`;
@@ -603,16 +666,21 @@ function App() {
       const workspaceFiles = await invoke<WorkspaceFile[]>("list_workspace", {
         path: selected,
       });
-      setWorkspacePath(selected);
-      workspacePathRef.current = selected;
-      setSelectedFolder(null);
-      setFiles(workspaceFiles);
-      const firstNote = workspaceFiles.find((entry) => !entry.isDirectory);
-      setExpandedFolders(new Set(firstNote ? parentFolders(firstNote.relativePath) : []));
-      if (firstNote) await openFile(firstNote);
+      await activateWorkspace(selected, workspaceFiles);
     } catch (error) {
       setFileError(String(error));
     }
+  }
+
+  async function activateWorkspace(path: string, entries: WorkspaceFile[]) {
+    setWorkspacePath(path);
+    workspacePathRef.current = path;
+    localStorage.setItem("escritool.workspacePath", path);
+    setSelectedFolder(null);
+    setFiles(entries);
+    const firstNote = entries.find((entry) => !entry.isDirectory);
+    setExpandedFolders(new Set(firstNote ? parentFolders(firstNote.relativePath) : []));
+    if (firstNote) await openFile(firstNote);
   }
 
   async function createWorkspaceFolder(name: string) {
@@ -683,6 +751,7 @@ function App() {
         await saveLoopRef.current;
       }
       const path = await invoke<string>("rename_workspace_file", { path: file.path, name });
+      moveSavedCursors(file.path, path);
       const filename = path.split("/").pop() ?? file.name;
       const renamed = {
         ...(activeFileRef.current?.path === file.path ? activeFileRef.current : file),
@@ -723,6 +792,7 @@ function App() {
       await invoke(file.isDirectory ? "delete_workspace_folder" : "delete_workspace_file", {
         path: file.path,
       });
+      if (!file.isDirectory) moveSavedCursors(file.path);
       setFiles((current) => current.filter((entry) => entry.path !== file.path));
       setSelectedFolder((current) => current?.path === file.path ? null : current);
       if (file.isDirectory) {
@@ -772,11 +842,20 @@ function App() {
 
   async function openFile(file: WorkspaceFile) {
     if (fileOperationPath.current) return;
+    const request = ++openFileRequest.current;
+    if (activeFileRef.current?.path === file.path) {
+      setView("editor");
+      return;
+    }
+    const workspace = workspacePathRef.current;
     try {
       await requestSave(activeFileRef.current, textRef.current);
       const content = await invoke<string>("read_text_file", {
         path: file.path,
       });
+      if (openFileRequest.current !== request || workspacePathRef.current !== workspace || fileOperationPath.current) return;
+      if (editorRef.current) rememberSourceCursor(editorRef.current);
+      if (liveEditorRef.current) rememberLiveCursor(liveEditorRef.current);
       setActiveFile(file);
       activeFileRef.current = file;
       textRef.current = content;
@@ -787,7 +866,7 @@ function App() {
       setHistoryIndex(0);
       setView("editor");
     } catch (error) {
-      setFileError(String(error));
+      if (openFileRequest.current === request) setFileError(String(error));
     }
   }
 
@@ -1023,19 +1102,19 @@ function App() {
             <button
               className="icon-button has-tooltip"
               data-tooltip={
-                theme === "light"
+                effectiveTheme === "light"
                   ? "Switch to dark mode"
                   : "Switch to light mode"
               }
               title={
-                theme === "light"
+                effectiveTheme === "light"
                   ? "Switch to dark mode"
                   : "Switch to light mode"
               }
               aria-label="Toggle theme"
-              onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+              onClick={() => setTheme(effectiveTheme === "light" ? "dark" : "light")}
             >
-              {theme === "light" ? <Sun size={16} /> : <Moon size={16} />}
+              {effectiveTheme === "light" ? <Sun size={16} /> : <Moon size={16} />}
             </button>
           </div>
         </header>
@@ -1186,7 +1265,7 @@ function App() {
                   <Ellipsis size={16} />
                 </button>
               </div>
-              <section className="editor-wrap">
+              <section className="editor-wrap" data-editor-font={editorFont}>
                 {activeFile && (
                   <div className="editor-meta">
                     <span />
@@ -1284,12 +1363,15 @@ function App() {
                   </div>
                 ) : editorMode === "source" ? (
                   <textarea
+                    key={activeFilePath}
                     ref={editorRef}
+                    data-note-path={activeFilePath}
                     aria-label="Writing editor"
                     className="writing-editor"
                     spellCheck
                     value={text}
-                    onSelect={(event) =>
+                    onSelect={(event) => {
+                      rememberSourceCursor(event.currentTarget);
                       setSelectedWord(
                         event.currentTarget.value
                           .slice(
@@ -1298,9 +1380,11 @@ function App() {
                           )
                           .trim()
                           .split(/\s+/u)[0] || "",
-                      )
-                    }
+                      );
+                    }}
+                    onBlur={(event) => rememberSourceCursor(event.currentTarget)}
                     onChange={(event) => {
+                      rememberSourceCursor(event.currentTarget);
                       const inputType = (event.nativeEvent as InputEvent).inputType;
                       const soundKind =
                         inputType === "insertLineBreak"
@@ -1318,13 +1402,16 @@ function App() {
                   />
                 ) : editorMode === "live" ? (
                   <LiveMarkdownEditor
+                    key={activeFilePath}
+                    editorRef={liveEditorRef}
+                    filePath={activeFilePath}
                     text={text}
                     onChange={(value, soundKind) => updateText(value, soundKind)}
                     fontSize={fontSize}
                     textAlignment={textAlignment}
                   />
                 ) : (
-                  <MarkdownPreview text={text} textAlignment={textAlignment} />
+                  <MarkdownPreview text={text} fontSize={fontSize} textAlignment={textAlignment} />
                 )}
               </section>
               <footer className="statusbar">
@@ -1362,6 +1449,8 @@ function App() {
             <Settings
               theme={theme}
               setTheme={setTheme}
+              editorFont={editorFont}
+              setEditorFont={setEditorFont}
               fontSize={fontSize}
               setFontSize={setFontSize}
               typingSounds={typingSounds}
@@ -1558,10 +1647,14 @@ function renderInline(text: string): ReactNode[] {
   });
 }
 
-function MarkdownPreview({ text, textAlignment }: { text: string; textAlignment: TextAlignment }) {
+function MarkdownPreview({ text, fontSize, textAlignment }: {
+  text: string;
+  fontSize: number;
+  textAlignment: TextAlignment;
+}) {
   const blocks = text.split(/\n{2,}/u);
   return (
-    <article className="markdown-preview" style={{ textAlign: textAlignment }}>
+    <article className="markdown-preview" style={{ fontSize, textAlign: textAlignment }}>
       {blocks.map((block, index) => {
         const lines = block.split("\n");
         const first = lines[0];
@@ -1603,18 +1696,22 @@ function MarkdownPreview({ text, textAlignment }: { text: string; textAlignment:
 }
 
 function LiveMarkdownEditor({
+  editorRef,
+  filePath,
   text,
   onChange,
   fontSize,
   textAlignment,
 }: {
+  editorRef: React.RefObject<HTMLDivElement | null>;
+  filePath?: string;
   text: string;
   onChange: (value: string, soundKind?: TypingSoundKind | null) => void;
   fontSize: number;
   textAlignment: TextAlignment;
 }) {
-  const editorRef = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  const pendingCursor = useRef<ReturnType<typeof readCursor>>(null);
+  useLayoutEffect(() => {
     const editor = editorRef.current;
     if (!editor) return;
     // Keep the live DOM (and browser caret) during normal typing. Only replace
@@ -1622,14 +1719,45 @@ function LiveMarkdownEditor({
     if (serializeLiveEditor(editor) !== text)
       editor.innerHTML = markdownToHtml(text);
   }, [text]);
+  useLayoutEffect(() => {
+    pendingCursor.current = filePath ? readCursor(filePath, "live") : null;
+    const editor = editorRef.current;
+    if (!editor) return;
+    editor.scrollTop = pendingCursor.current?.scrollTop ?? 0;
+    if (document.activeElement === editor && pendingCursor.current) {
+      restoreLiveCursor(editor, pendingCursor.current.offset);
+      pendingCursor.current = null;
+    }
+  }, [filePath]);
+  function rememberCursor() {
+    const editor = editorRef.current;
+    if (!editor || pendingCursor.current || document.activeElement !== editor) return;
+    rememberLiveCursor(editor);
+  }
+  useEffect(() => {
+    document.addEventListener("selectionchange", rememberCursor);
+    return () => document.removeEventListener("selectionchange", rememberCursor);
+  }, [filePath]);
   return (
     <div
       ref={editorRef}
+      data-note-path={filePath}
       className="markdown-preview live-editor"
       style={{ fontSize, textAlign: textAlignment }}
       contentEditable
       suppressContentEditableWarning
+      onFocus={(event) => {
+        const position = pendingCursor.current;
+        if (!position) return;
+        restoreLiveCursor(event.currentTarget, position.offset);
+        event.currentTarget.scrollTop = position.scrollTop;
+        pendingCursor.current = null;
+      }}
+      onBlur={(event) => {
+        if (!pendingCursor.current) rememberLiveCursor(event.currentTarget);
+      }}
       onInput={(event) => {
+        rememberCursor();
         const inputType = (event.nativeEvent as InputEvent).inputType;
         const soundKind =
           inputType === "insertLineBreak"
@@ -1708,6 +1836,8 @@ function serializeLiveEditor(root: HTMLElement) {
 function Settings({
   theme,
   setTheme,
+  editorFont,
+  setEditorFont,
   fontSize,
   setFontSize,
   typingSounds,
@@ -1726,6 +1856,8 @@ function Settings({
 }: {
   theme: Theme;
   setTheme: (theme: Theme) => void;
+  editorFont: EditorFont;
+  setEditorFont: (font: EditorFont) => void;
   fontSize: number;
   setFontSize: (size: number) => void;
   typingSounds: boolean;
@@ -1747,6 +1879,8 @@ function Settings({
       <SettingsBase
         theme={theme}
         setTheme={setTheme}
+        editorFont={editorFont}
+        setEditorFont={setEditorFont}
         fontSize={fontSize}
         setFontSize={setFontSize}
         typingSounds={typingSounds}
@@ -1772,6 +1906,8 @@ function Settings({
 function SettingsBase({
   theme,
   setTheme,
+  editorFont,
+  setEditorFont,
   fontSize,
   setFontSize,
   typingSounds,
@@ -1786,6 +1922,8 @@ function SettingsBase({
 }: {
   theme: Theme;
   setTheme: (theme: Theme) => void;
+  editorFont: EditorFont;
+  setEditorFont: (font: EditorFont) => void;
   fontSize: number;
   setFontSize: (size: number) => void;
   typingSounds: boolean;
@@ -1822,14 +1960,23 @@ function SettingsBase({
             >
               Dark
             </button>
-            <button>System</button>
+            <button
+              className={theme === "system" ? "selected" : ""}
+              onClick={() => setTheme("system")}
+            >
+              System
+            </button>
           </div>
         </SettingRow>
         <SettingRow label="Editor font" hint="The typeface you write in">
-          <select defaultValue="Literata">
-            <option>Literata</option>
-            <option>Georgia</option>
-            <option>System serif</option>
+          <select
+            aria-label="Editor font"
+            value={editorFont}
+            onChange={(event) => setEditorFont(event.target.value as EditorFont)}
+          >
+            <option value="literata">Literata</option>
+            <option value="georgia">Georgia</option>
+            <option value="system-serif">System serif</option>
           </select>
         </SettingRow>
         <SettingRow label="Font size" hint={`${fontSize}px`}>

@@ -407,6 +407,12 @@ kbd {
     monospace;
   letter-spacing: 0.08em;
 }
+.editor-wrap[data-editor-font="georgia"] {
+  --editor-font: Georgia, serif;
+}
+.editor-wrap[data-editor-font="system-serif"] {
+  --editor-font: ui-serif, serif;
+}
 .writing-editor {
   display: block;
   width: min(680px, 100%);
@@ -418,7 +424,7 @@ kbd {
   outline: 0;
   background: transparent;
   color: var(--editor);
-  font-family: "Literata", Georgia, serif;
+  font-family: var(--editor-font, "Literata", Georgia, serif);
   line-height: 1.8;
   letter-spacing: -0.01em;
   caret-color: var(--accent);
@@ -774,7 +780,7 @@ input[type="range"] {
   margin: 0 auto;
   overflow-y: auto;
   color: var(--editor);
-  font-family: "Literata", Georgia, serif;
+  font-family: var(--editor-font, "Literata", Georgia, serif);
   font-size: 18px;
   line-height: 1.8;
   scrollbar-width: thin;
