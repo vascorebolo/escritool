@@ -39,12 +39,14 @@ type View = "editor" | "stats" | "settings";
 type Theme = "light" | "dark" | "system";
 type EditorFont = "literata" | "georgia" | "system-serif";
 type EditorMode = "source" | "preview";
+type SynonymMode = "literary" | "plain";
 type WritingLanguage = "en" | "pt-PT";
 type TypingSoundKind = "key" | "space" | "enter" | "backspace";
 type TypingSoundStyle = "typewriter" | "chime" | "droplet";
 type TextAlignment = "left" | "justify";
 
 const initialText = "";
+const singleWordPattern = /^\p{L}[\p{L}\p{M}]*(?:[-'’]\p{L}[\p{L}\p{M}]*)*$/u;
 
 function storedChoice<T extends string>(key: string, fallback: T, choices: readonly T[]): T {
   const value = localStorage.getItem(`escritool.${key}`);
@@ -132,7 +134,7 @@ function App() {
   const [todayNetWords, setTodayNetWords] = useState(0);
   const [language, setLanguage] = useState<WritingLanguage>(() => storedChoice("language", "pt-PT", ["en", "pt-PT"]));
   const [selectedWord, setSelectedWord] = useState("");
-  const [hasEditorSelection, setHasEditorSelection] = useState(false);
+  const [editorSelection, setEditorSelection] = useState("");
   const [documentOptionsOpen, setDocumentOptionsOpen] = useState(false);
   const documentOptionsRef = useRef<HTMLDivElement>(null);
   const documentOptionsButtonRef = useRef<HTMLButtonElement>(null);
@@ -144,12 +146,14 @@ function App() {
   >([]);
   const [synonymBusy, setSynonymBusy] = useState(false);
   const [synonymError, setSynonymError] = useState("");
+  const [synonymMode, setSynonymMode] = useState<SynonymMode>("literary");
   const synonymTarget = useRef<{
     start: number;
     end: number;
     selection: string;
     text: string;
     path: string | undefined;
+    canReplace: boolean;
   } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const displayEditorMode = searchOpen ? "source" : editorMode;
@@ -654,6 +658,7 @@ function App() {
       if (
         !event.metaKey &&
         !event.ctrlKey &&
+        synonymTarget.current?.canReplace &&
         synonymSuggestions.length > 0 &&
         /^[1-9]$/u.test(event.key)
       ) {
@@ -751,6 +756,19 @@ function App() {
       ) {
         event.preventDefault();
         void requestSynonyms();
+        return;
+      }
+      if (
+        event.metaKey &&
+        event.shiftKey &&
+        !event.altKey &&
+        !event.ctrlKey &&
+        event.key.toLowerCase() === "l" &&
+        singleWordPattern.test(readEditorSelection().text.trim())
+      ) {
+        event.preventDefault();
+        setDocumentOptionsOpen(false);
+        if (!event.repeat) void requestSynonyms("plain");
       }
     }
     window.addEventListener("keydown", handleShortcut);
@@ -779,14 +797,14 @@ function App() {
     function handleSelection() {
       const selection = window.getSelection()?.toString().trim() ?? "";
       if (selection) setSelectedWord(selection.split(/\s+/u)[0] ?? "");
-      setHasEditorSelection(Boolean(readEditorSelection().text.trim()));
+      setEditorSelection(readEditorSelection().text.trim());
     }
     document.addEventListener("selectionchange", handleSelection);
     return () =>
       document.removeEventListener("selectionchange", handleSelection);
   }, []);
   useLayoutEffect(() => {
-    setHasEditorSelection(Boolean(readEditorSelection().text.trim()));
+    setEditorSelection(readEditorSelection().text.trim());
   }, [activeFilePath, editorMode, searchOpen, view]);
   useEffect(() => {
     if (!documentOptionsOpen) return;
@@ -1086,10 +1104,11 @@ function App() {
     };
   }
 
-  async function requestSynonyms() {
+  async function requestSynonyms(mode: SynonymMode = "literary") {
     const { text: selected, sourceStart } = readEditorSelection();
     const selection = selected.trim();
-    if (!selection) return;
+    if (!selection || (mode === "plain" && !singleWordPattern.test(selection))) return;
+    setSynonymMode(mode);
     synonymTarget.current = null;
     setSynonymError("");
     setSynonymSuggestions([]);
@@ -1106,21 +1125,25 @@ function App() {
     const start = trimmedStart === null ? text.indexOf(selection) : sourceOffset(trimmedStart);
     const end = trimmedStart === null ? start + selection.length : sourceOffset(trimmedStart + selection.length);
     // Rendered Markdown selections do not carry source offsets.
-    if (start < 0 || (sourceStart === null && text.indexOf(selection, start + 1) >= 0)) {
+    const canReplace = start >= 0 && (sourceStart !== null || text.indexOf(selection, start + 1) < 0);
+    if (mode === "literary" && !canReplace) {
       setSynonymBusy(false);
       setSynonymError("Select the expression in Source mode to find alternatives.");
       return;
     }
-    const target = { start, end, selection, text, path: activeFile?.path };
+    const target = { start, end, selection, text, path: activeFile?.path, canReplace };
     synonymTarget.current = target;
     setSynonymBusy(true);
     try {
       const result = await invoke<SynonymSuggestion[]>("suggest_synonyms", {
         request: {
           selection,
-          before: text.slice(Math.max(0, start - 180), start),
-          after: text.slice(end, end + 180),
           language,
+          mode,
+          ...(mode === "literary" ? {
+            before: text.slice(Math.max(0, start - 180), start),
+            after: text.slice(end, end + 180),
+          } : {}),
         },
       });
       if (synonymTarget.current !== target) return;
@@ -1132,6 +1155,7 @@ function App() {
         const replacement = suggestion.replacement.trim();
         const key = normalize(replacement);
         if (!key || seen.has(key) || (singleWord && /\s/u.test(key))) return [];
+        if (mode === "plain" && !singleWordPattern.test(replacement)) return [];
         seen.add(key);
         return [{ ...suggestion, replacement }];
       });
@@ -1187,7 +1211,7 @@ function App() {
   function applySynonym(replacement: string) {
     const target = synonymTarget.current;
     synonymTarget.current = null;
-    if (target?.text === text && target.path === activeFile?.path) {
+    if (target?.canReplace && target.text === text && target.path === activeFile?.path) {
       const { start, end } = target;
       commitTextChange(
         `${text.slice(0, start)}${replacement}${text.slice(end)}`,
@@ -1230,14 +1254,16 @@ function App() {
       {(synonymBusy || synonymError || synonymSuggestions.length > 0) && (
         <div className="synonym-popover">
           <div className="synonym-heading">
-            <strong>Literary alternatives</strong>
-            <button
-              className="synonym-help"
-              data-tooltip={`Shortcuts: 1–${synonymSuggestions.length || 5} to choose · Esc to close`}
-              aria-label={`Keyboard shortcuts: numbers 1 to ${synonymSuggestions.length || 5} choose a synonym, Escape closes the panel`}
-            >
-              <Info size={14} />
-            </button>
+            <strong>{synonymMode === "plain" ? "Plain synonyms" : "Literary alternatives"}</strong>
+            {synonymTarget.current?.canReplace && (
+              <button
+                className="synonym-help"
+                data-tooltip={`Shortcuts: 1–${synonymSuggestions.length || 5} to choose · Esc to close`}
+                aria-label={`Keyboard shortcuts: numbers 1 to ${synonymSuggestions.length || 5} choose a synonym, Escape closes the panel`}
+              >
+                <Info size={14} />
+              </button>
+            )}
             <button
               onClick={() => {
                 synonymTarget.current = null;
@@ -1252,11 +1278,11 @@ function App() {
           </div>
           {synonymBusy && (
             <p className="synonym-status">
-              Finding alternatives for “{synonymTarget.current?.selection}”…
+              Finding {synonymMode === "plain" ? "synonyms" : "alternatives"} for “{synonymTarget.current?.selection}”…
             </p>
           )}
           {synonymError && <p className="synonym-error">{synonymError}</p>}
-          {synonymSuggestions.map((suggestion, index) => (
+          {synonymSuggestions.map((suggestion, index) => synonymTarget.current?.canReplace ? (
             <button
               className="synonym-option"
               key={suggestion.replacement}
@@ -1266,9 +1292,13 @@ function App() {
                 <span className="synonym-index">{index + 1}</span>
                 {suggestion.replacement}
               </strong>
-              <span>{suggestion.explanation}</span>
-              {suggestion.register && <small>{suggestion.register}</small>}
+              {synonymMode === "literary" && <span>{suggestion.explanation}</span>}
+              {synonymMode === "literary" && suggestion.register && <small>{suggestion.register}</small>}
             </button>
+          ) : (
+            <div className="synonym-option" key={suggestion.replacement}>
+              <strong>{suggestion.replacement}</strong>
+            </div>
           ))}
         </div>
       )}
@@ -1477,7 +1507,7 @@ function App() {
                     aria-controls={documentOptionsOpen ? "document-options-actions" : undefined}
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => {
-                      setHasEditorSelection(Boolean(readEditorSelection().text.trim()));
+                      setEditorSelection(readEditorSelection().text.trim());
                       setDocumentOptionsOpen(!documentOptionsOpen);
                     }}
                   >
@@ -1487,7 +1517,7 @@ function App() {
                     <div className="document-options-actions" id="document-options-actions">
                       <button
                         type="button"
-                        disabled={!hasEditorSelection}
+                        disabled={!editorSelection}
                         onMouseDown={(event) => event.preventDefault()}
                         onClick={() => {
                           setDocumentOptionsOpen(false);
@@ -1497,6 +1527,20 @@ function App() {
                         <Sparkles size={14} aria-hidden="true" />
                         Literary alternatives
                         <kbd>⌘L</kbd>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!singleWordPattern.test(editorSelection)}
+                        aria-keyshortcuts="Meta+Shift+L"
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => {
+                          setDocumentOptionsOpen(false);
+                          void requestSynonyms("plain");
+                        }}
+                      >
+                        <BookOpen size={14} aria-hidden="true" />
+                        Plain synonyms
+                        <kbd>⌘⇧L</kbd>
                       </button>
                     </div>
                   )}
@@ -1626,12 +1670,12 @@ function App() {
                     onSelect={(event) => {
                       rememberSourceCursor(event.currentTarget);
                       const selection = readEditorSelection().text.trim();
-                      setHasEditorSelection(Boolean(selection));
+                      setEditorSelection(selection);
                       setSelectedWord(selection.split(/\s+/u)[0] || "");
                     }}
                     onBlur={(event) => rememberSourceCursor(event.currentTarget)}
                     onChange={(event) => {
-                      setHasEditorSelection(Boolean(readEditorSelection().text.trim()));
+                      setEditorSelection(readEditorSelection().text.trim());
                       rememberSourceCursor(event.currentTarget);
                       const inputType = (event.nativeEvent as InputEvent).inputType;
                       const soundKind =

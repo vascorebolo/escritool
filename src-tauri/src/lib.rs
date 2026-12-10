@@ -30,10 +30,22 @@ struct DailyStats {
     net_words: i64,
 }
 
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SynonymMode {
+    #[default]
+    Literary,
+    Plain,
+}
+
 #[derive(Debug, Deserialize)]
 struct SynonymRequest {
     selection: String,
+    #[serde(default)]
+    mode: SynonymMode,
+    #[serde(default)]
     before: String,
+    #[serde(default)]
     after: String,
     language: String,
 }
@@ -80,6 +92,18 @@ struct OllamaProvider {
 }
 
 fn synonym_prompt(request: &SynonymRequest, count: u8, tone: &str) -> (String, String) {
+    if matches!(request.mode, SynonymMode::Plain) {
+        let system = format!(
+            "Give up to {count} common, single-word synonyms in the requested language. Use the everyday sense of the word. If it has several common senses, you can give synonyms for any of them. Use natural equivalents even if their grammatical form differs. Do not repeat the input word. Return a JSON object with a suggestions array of strings. For example, for feliz in Portuguese: {{\"suggestions\":[\"contente\",\"alegre\",\"satisfeito\"]}}. For a familiar word, give at least one synonym when possible."
+        );
+        let user = serde_json::json!({
+            "language": request.language,
+            "word": request.selection,
+        })
+        .to_string();
+        return (system, user);
+    }
+
     let system = format!(
         "You are a literary editor. Suggest up to {count} distinct replacements for selection ONLY, in a {tone} tone. Use before and after only to infer the selection's meaning and grammar. Never rewrite or suggest a replacement for any text in before or after. Each replacement must fit directly in place of selection and differ from it. For a single word, return single words only. Preserve meaning, grammar, gender, number, and regional language. Return a JSON object with a suggestions array of objects containing replacement, explanation, and register. Return fewer suggestions or an empty array if necessary."
     );
@@ -93,9 +117,46 @@ fn synonym_prompt(request: &SynonymRequest, count: u8, tone: &str) -> (String, S
     (system, user)
 }
 
-fn parse_synonym_suggestions(content: &str) -> Result<Vec<SynonymSuggestion>, String> {
+#[cfg(test)]
+#[test]
+fn plain_synonyms_send_only_the_word_and_language() {
+    let request = SynonymRequest {
+        mode: SynonymMode::Plain,
+        selection: "feliz".into(),
+        language: "pt-PT".into(),
+        before: "previous sentence".into(),
+        after: "next sentence".into(),
+    };
+    let (_, payload) = synonym_prompt(&request, 5, "literary");
+    let payload: serde_json::Value = serde_json::from_str(&payload).unwrap();
+    assert_eq!(payload, serde_json::json!({ "word": "feliz", "language": "pt-PT" }));
+}
+
+fn parse_synonym_suggestions(
+    content: &str,
+    mode: &SynonymMode,
+) -> Result<Vec<SynonymSuggestion>, String> {
     let response: serde_json::Value =
         serde_json::from_str(content).map_err(|error| error.to_string())?;
+    if matches!(mode, SynonymMode::Plain) {
+        let suggestions = response["suggestions"]
+            .as_array()
+            .or_else(|| response["synonyms"].as_array())
+            .or_else(|| response.as_array())
+            .ok_or("The AI provider returned an invalid synonyms list. Try again.")?;
+        return Ok(suggestions
+            .iter()
+            .filter_map(|entry| {
+                let replacement = entry.as_str().or_else(|| entry["replacement"].as_str())?;
+                Some(SynonymSuggestion {
+                    replacement: replacement.into(),
+                    explanation: String::new(),
+                    register: None,
+                })
+            })
+            .collect());
+    }
+
     let suggestions = response["suggestions"]
         .as_array()
         .ok_or("The AI provider returned an invalid suggestions list. Try again.")?;
@@ -103,6 +164,21 @@ fn parse_synonym_suggestions(content: &str) -> Result<Vec<SynonymSuggestion>, St
         .iter()
         .filter_map(|entry| serde_json::from_value(entry.clone()).ok())
         .collect())
+}
+
+#[cfg(test)]
+#[test]
+fn plain_synonyms_accept_word_lists_and_replacement_objects() {
+    let responses = [
+        r#"{"suggestions":["contente",{"replacement":"alegre"}]}"#,
+        r#"{"synonyms":["contente","alegre"]}"#,
+        r#"["contente","alegre"]"#,
+    ];
+    for response in responses {
+        let suggestions = parse_synonym_suggestions(response, &SynonymMode::Plain).unwrap();
+        let words: Vec<_> = suggestions.iter().map(|item| item.replacement.as_str()).collect();
+        assert_eq!(words, ["contente", "alegre"]);
+    }
 }
 
 #[async_trait]
@@ -139,7 +215,7 @@ impl AiProvider for OllamaProvider {
         let content = body["message"]["content"]
             .as_str()
             .ok_or("Ollama returned no message content")?;
-        parse_synonym_suggestions(content)
+        parse_synonym_suggestions(content, &request.mode)
     }
 }
 
@@ -176,7 +252,7 @@ impl AiProvider for OpenAiProvider {
         let content = body["choices"][0]["message"]["content"]
             .as_str()
             .ok_or("AI provider returned no content")?;
-        parse_synonym_suggestions(content)
+        parse_synonym_suggestions(content, &request.mode)
     }
 }
 
@@ -222,6 +298,11 @@ async fn suggest_synonyms(
     state: tauri::State<'_, OpenAiKeyState>,
     request: SynonymRequest,
 ) -> Result<Vec<SynonymSuggestion>, String> {
+    if matches!(request.mode, SynonymMode::Plain)
+        && (request.selection.is_empty() || request.selection.chars().any(char::is_whitespace))
+    {
+        return Err("Select one word to find plain synonyms.".into());
+    }
     let preferences = get_ai_preferences(app)?;
     if preferences.provider == "ollama" {
         return OllamaProvider {

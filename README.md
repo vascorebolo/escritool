@@ -18,6 +18,10 @@ Select a word and press **⌘D**, or click the book icon in the editor toolbar. 
 
 If a word is missing, choose a custom dictionary from the definition panel and run the lookup again. Custom dictionaries can be JSON mappings of words to definitions or plain-text entries such as `word: definition`. For Portuguese words, **Open in Priberam** opens an online lookup in your browser.
 
+## Plain synonyms
+
+For a quick thesaurus lookup, select one word and press **⌘⇧L**, or choose **Plain synonyms** from the editor's **⋯** menu. It uses the configured AI provider and sends only the selected word and writing language.
+
 ## Literary synonyms
 
 In **Source** mode, select a word or expression and press **⌘L**. Escritool sends the selection and a short excerpt on either side to the configured AI provider so suggestions can fit the sentence's meaning and grammar. Each result includes a replacement and a brief explanation. Click a result or press its number to replace the original selection. Press **Esc** to dismiss the panel.
